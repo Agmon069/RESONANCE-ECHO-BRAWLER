@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.SceneManagement;
 #if ENABLE_INPUT_SYSTEM
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.Controls;
@@ -24,10 +25,18 @@ namespace EcholocationGame
         public Rightjoystick rightJoystick;
 
         [Header("Movement Settings")]
+        public float crouchSpeed = 2.4f;
         public float walkSpeed = 4.5f;
-        public float sprintSpeed = 7.5f;
+        public float sprintSpeed = 7.8f;
         public float jumpHeight = 1.45f;
         public float gravity = -19.6f;
+
+        [Header("Crouch Settings (Merunduk / Senyap)")]
+        public float standingHeight = 1.8f;
+        public float crouchHeight = 1.05f;
+        public float standingCameraY = 0.72f;
+        public float crouchCameraY = 0.0f;
+        public float crouchTransitionSpeed = 10f;
 
         [Header("Camera Look Settings (Mouse & Gamepad)")]
         public Transform playerCamera;
@@ -39,11 +48,16 @@ namespace EcholocationGame
         public float maxLookPitch = 85f;
 
         [Header("Footstep Echolocation Settings")]
+        public float crouchStepDistance = 1.45f;
         public float walkStepDistance = 1.75f;
-        public float sprintStepDistance = 2.15f;
+        public float sprintStepDistance = 2.0f;
 
-        [Header("Throw Object Settings (Lebih Kecil dari Objek Map)")]
+        [Header("Throw Object Settings & Inventory (Terbatas di Awal = 5)")]
         public ThrowableShape currentThrowShape = ThrowableShape.BalokKecil;
+        public int startingBalokCount = 2;
+        public int startingBolaCount = 2;
+        public int startingSegitigaCount = 1;
+        public float pickupRange = 2.8f;
         [Tooltip("Ukuran objek yang dilempar (lebih kecil dari objek di map yang berukuran 1.5 - 4.0)")]
         public float thrownObjectScale = 0.24f;
         public float minThrowForce = 12f;
@@ -62,6 +76,13 @@ namespace EcholocationGame
         private float _airborneTimer = 0f;
         private float _maxDownwardSpeedInAir = 0f;
 
+        // Crouch & gait state
+        private bool _isCrouchToggled;
+        private bool _isCrouching;
+        private bool _isSprinting;
+        private bool _actionCrouchToggleQueued;
+        private float _lastCrouchToggleTime = -10f;
+
         // Throw state
         private bool _isChargingThrow;
         private float _chargeStartTime;
@@ -75,8 +96,31 @@ namespace EcholocationGame
         private float _throwAnimTimer;
 
         // UI & Indicator Bar smoothing
-        private bool _showHud = true;
         private float _displayedIndicatorValue = 0f;
+
+        // Quick Access Inventory (Slot 0: Balok, 1: Bola, 2: Segitiga, 3: Kunci Kuning)
+        private readonly int[] _itemCounts = new int[4];
+        private int _selectedQuickSlot = 0;
+        private int _previousQuickSlot = 0;
+        private float _quickSlotSlideProgress = 1f;
+        private Texture2D _quickCircleBgTex;
+        private Texture2D _quickCircleRingTex;
+        private Texture2D[] _itemIconTextures;
+        private EchoPickupItem _hoveredPickup;
+        private EcholocationExitDoor _nearbyDoor;
+        private Color _crosshairDotColor = Color.white;
+        private bool _hasCrosshairTarget;
+        private Texture2D _crosshairDotTex;
+        private string _toastMessage = string.Empty;
+        private float _toastExpireTime = -10f;
+
+        public bool HasKey => _itemCounts[(int)EchoItemType.Kunci] > 0;
+
+        public void ConsumeKey()
+        {
+            _itemCounts[(int)EchoItemType.Kunci] = 0;
+            RebuildHeldPreviewObject();
+        }
 
 #if ENABLE_INPUT_SYSTEM
         private InputSystem_Actions _inputActions;
@@ -91,12 +135,38 @@ namespace EcholocationGame
         private bool _actionThrowPressedThisFrame;
         private bool _actionThrowHeld;
         private bool _actionThrowReleasedThisFrame;
+        private bool _actionInteractQueued;
         private bool _actionPingQueued;
         private float _lastShapeSwitchTime = -10f;
 
         private void Awake()
         {
             _controller = GetComponent<CharacterController>();
+
+            // Safety defaults jika komponen diserialisasi sebelum field baru ditambahkan
+            if (crouchSpeed <= 0.05f) crouchSpeed = 2.4f;
+            if (walkSpeed <= 0.05f) walkSpeed = 4.5f;
+            if (sprintSpeed <= 0.05f) sprintSpeed = 7.8f;
+            if (standingHeight <= 0.1f) standingHeight = 1.8f;
+            if (crouchHeight <= 0.1f) crouchHeight = 1.05f;
+            if (crouchTransitionSpeed <= 0.1f) crouchTransitionSpeed = 10f;
+            if (crouchStepDistance <= 0.05f) crouchStepDistance = 1.45f;
+            if (gamepadLookSensitivity <= 0.1f) gamepadLookSensitivity = 130f;
+            if (gamepadDeadzone <= 0.01f) gamepadDeadzone = 0.15f;
+            if (pickupRange <= 0.5f) pickupRange = 2.8f;
+            if (startingBalokCount + startingBolaCount + startingSegitigaCount <= 0)
+            {
+                startingBalokCount = 2;
+                startingBolaCount = 2;
+                startingSegitigaCount = 1;
+            }
+
+            // Inisialisasi barang lempar terbatas di awal (default total = 5)
+            _itemCounts[(int)EchoItemType.BalokKecil] = startingBalokCount;
+            _itemCounts[(int)EchoItemType.BolaKecil] = startingBolaCount;
+            _itemCounts[(int)EchoItemType.SegitigaKecil] = startingSegitigaCount;
+            _itemCounts[(int)EchoItemType.Kunci] = 0;
+            _selectedQuickSlot = 0;
 
             if (playerCamera == null)
             {
@@ -161,6 +231,32 @@ namespace EcholocationGame
 
         private void OnDestroy()
         {
+            if (_crosshairDotTex != null)
+            {
+                Destroy(_crosshairDotTex);
+                _crosshairDotTex = null;
+            }
+            if (_quickCircleBgTex != null)
+            {
+                Destroy(_quickCircleBgTex);
+                _quickCircleBgTex = null;
+            }
+            if (_quickCircleRingTex != null)
+            {
+                Destroy(_quickCircleRingTex);
+                _quickCircleRingTex = null;
+            }
+            if (_itemIconTextures != null)
+            {
+                for (int i = 0; i < _itemIconTextures.Length; i++)
+                {
+                    if (_itemIconTextures[i] != null)
+                    {
+                        Destroy(_itemIconTextures[i]);
+                        _itemIconTextures[i] = null;
+                    }
+                }
+            }
 #if ENABLE_INPUT_SYSTEM
             if (_inputActions != null)
             {
@@ -174,6 +270,8 @@ namespace EcholocationGame
         private void Start()
         {
             LockCursor(true);
+            SnapToGroundAtSpawn();
+            ResonanceEchoSettings.ApplyToActiveScene();
 
             // Pancarkan 1 langkah awal kecil saat mulai
             if (EcholocationManager.Instance != null)
@@ -182,11 +280,42 @@ namespace EcholocationGame
             }
         }
 
+        private void SnapToGroundAtSpawn()
+        {
+            if (_controller == null) return;
+            _controller.Move(Vector3.down * 0.35f);
+            ResetGroundingState();
+        }
+
+        public void ResetGroundingState()
+        {
+            _velocity = new Vector3(0f, -2f, 0f);
+            _wasGrounded = true;
+            _airborneTimer = 0f;
+            _maxDownwardSpeedInAir = 0f;
+            _stepCycleDistance = 0f;
+        }
+
         private void Update()
         {
+            bool goalReached = EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached;
+            if (ResonanceEchoMenuUI.IsGamePaused || goalReached)
+            {
+                _actionJumpQueued = false;
+                _actionCrouchToggleQueued = false;
+                _actionThrowPressedThisFrame = false;
+                _actionThrowHeld = false;
+                _actionThrowReleasedThisFrame = false;
+                _actionInteractQueued = false;
+                _actionPingQueued = false;
+                _isChargingThrow = false;
+                return;
+            }
+
             HandleCursorAndHudInput();
             HandleCameraLook();
             HandleMovementAndFootsteps();
+            UpdateNearbyInteractables();
             HandleThrowAndPingInput();
             UpdateHandViewModelAnimation();
 
@@ -195,13 +324,15 @@ namespace EcholocationGame
                 _displayedIndicatorValue = Mathf.Lerp(
                     _displayedIndicatorValue,
                     EcholocationManager.Instance.indicatorValue,
-                    Time.deltaTime * 12f);
+                    Time.deltaTime * 18f);
             }
 
             // Reset one-frame action flags
             _actionJumpQueued = false;
+            _actionCrouchToggleQueued = false;
             _actionThrowPressedThisFrame = false;
             _actionThrowReleasedThisFrame = false;
+            _actionInteractQueued = false;
             _actionPingQueued = false;
         }
 
@@ -254,9 +385,9 @@ namespace EcholocationGame
 
         public void OnInteract(InputAction.CallbackContext context)
         {
-            if (context.started || context.performed)
+            if (context.performed)
             {
-                _actionPingQueued = true;
+                _actionInteractQueued = true;
             }
         }
 
@@ -264,7 +395,7 @@ namespace EcholocationGame
         {
             if (context.performed)
             {
-                _showHud = !_showHud;
+                _actionCrouchToggleQueued = true;
             }
         }
 
@@ -323,8 +454,22 @@ namespace EcholocationGame
 
         private void CycleThrowableShape(int direction)
         {
-            int next = ((int)currentThrowShape + (direction > 0 ? 1 : 2)) % 3;
-            SetThrowableShape((ThrowableShape)next);
+            int next = (_selectedQuickSlot + (direction > 0 ? 1 : 3)) % 4;
+            SelectQuickSlot(next);
+        }
+
+        private void SelectQuickSlot(int slotIndex)
+        {
+            slotIndex = Mathf.Clamp(slotIndex, 0, 3);
+            if (_selectedQuickSlot == slotIndex) return;
+            _previousQuickSlot = _selectedQuickSlot;
+            _selectedQuickSlot = slotIndex;
+            _quickSlotSlideProgress = 0f;
+            if (slotIndex < 3)
+            {
+                currentThrowShape = (ThrowableShape)slotIndex;
+            }
+            RebuildHeldPreviewObject();
         }
 
         private void HandleCursorAndHudInput()
@@ -333,17 +478,10 @@ namespace EcholocationGame
             var kb = Keyboard.current;
             if (kb != null)
             {
-                if (kb.escapeKey.wasPressedThisFrame)
-                {
-                    LockCursor(Cursor.lockState != CursorLockMode.Locked);
-                }
-                if (kb.hKey.wasPressedThisFrame)
-                {
-                    _showHud = !_showHud;
-                }
-                if (kb.digit1Key.wasPressedThisFrame) SetThrowableShape(ThrowableShape.BalokKecil);
-                if (kb.digit2Key.wasPressedThisFrame) SetThrowableShape(ThrowableShape.BolaKecil);
-                if (kb.digit3Key.wasPressedThisFrame) SetThrowableShape(ThrowableShape.SegitigaKecil);
+                if (kb.digit1Key.wasPressedThisFrame) SelectQuickSlot(0);
+                if (kb.digit2Key.wasPressedThisFrame) SelectQuickSlot(1);
+                if (kb.digit3Key.wasPressedThisFrame) SelectQuickSlot(2);
+                if (kb.digit4Key.wasPressedThisFrame) SelectQuickSlot(3);
             }
 
             var mouse = Mouse.current;
@@ -354,6 +492,21 @@ namespace EcholocationGame
                 {
                     _lastShapeSwitchTime = Time.time;
                     CycleThrowableShape(scroll > 0 ? 1 : -1);
+                }
+            }
+
+            var gp = Gamepad.current;
+            if (gp != null && Time.time - _lastShapeSwitchTime > 0.15f)
+            {
+                if (gp.dpad.left.wasPressedThisFrame || gp.leftShoulder.wasPressedThisFrame)
+                {
+                    _lastShapeSwitchTime = Time.time;
+                    CycleThrowableShape(-1);
+                }
+                else if (gp.dpad.right.wasPressedThisFrame || gp.rightShoulder.wasPressedThisFrame)
+                {
+                    _lastShapeSwitchTime = Time.time;
+                    CycleThrowableShape(1);
                 }
             }
 #endif
@@ -422,7 +575,7 @@ namespace EcholocationGame
             }
 
             // Saat lompat: echolocation BARU muncul ketika player kembali menyentuh tanah (mendarat)
-            if (isGrounded && !_wasGrounded && _airborneTimer > 0.12f)
+            if (isGrounded && !_wasGrounded && _airborneTimer > 0.22f && _maxDownwardSpeedInAir > 3.8f)
             {
                 if (EcholocationManager.Instance != null)
                 {
@@ -431,6 +584,11 @@ namespace EcholocationGame
                 _airborneTimer = 0f;
                 _maxDownwardSpeedInAir = 0f;
                 _stepCycleDistance = 0f;
+            }
+            else if (isGrounded)
+            {
+                _airborneTimer = 0f;
+                _maxDownwardSpeedInAir = 0f;
             }
             _wasGrounded = isGrounded;
 
@@ -441,8 +599,9 @@ namespace EcholocationGame
 
             // Ambil input gerak dari InputSystem_Actions (OnMove: Gamepad Left Stick, Twin USB Stick, atau WASD)
             Vector2 moveInput = _actionMoveInput;
-            bool isSprinting = _actionSprintHeld;
+            bool sprintInput = _actionSprintHeld;
             bool jumpPressed = _actionJumpQueued;
+            bool crouchTogglePressed = _actionCrouchToggleQueued;
 
 #if ENABLE_INPUT_SYSTEM
             // Fallback langsung ke Keyboard, Gamepad, dan Joystick jika ada kontroler tambahan
@@ -456,8 +615,9 @@ namespace EcholocationGame
                 if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) kbMove.x -= 1f;
                 if (kbMove.sqrMagnitude > moveInput.sqrMagnitude) moveInput = kbMove;
 
-                isSprinting |= kb.leftShiftKey.isPressed;
+                sprintInput |= kb.leftShiftKey.isPressed;
                 jumpPressed |= kb.spaceKey.wasPressedThisFrame;
+                crouchTogglePressed |= kb.cKey.wasPressedThisFrame || kb.leftCtrlKey.wasPressedThisFrame;
             }
 
             var gp = Gamepad.current;
@@ -468,8 +628,9 @@ namespace EcholocationGame
                 {
                     moveInput = gpMove;
                 }
-                isSprinting |= gp.leftStickButton.isPressed;
+                sprintInput |= gp.leftStickButton.isPressed || gp.leftTrigger.isPressed;
                 jumpPressed |= gp.buttonSouth.wasPressedThisFrame;
+                crouchTogglePressed |= gp.buttonEast.wasPressedThisFrame;
             }
 
             var js = Joystick.current;
@@ -480,10 +641,45 @@ namespace EcholocationGame
                 {
                     moveInput = jsMove;
                 }
-                isSprinting |= IsJoystickButtonPressed(js, "button6") || IsJoystickButtonPressed(js, "button5");
+                sprintInput |= IsJoystickButtonPressed(js, "button6") || IsJoystickButtonPressed(js, "button5");
                 jumpPressed |= WasJoystickButtonPressedThisFrame(js, "button2");
+                crouchTogglePressed |= WasJoystickButtonPressedThisFrame(js, "button7");
             }
 #endif
+
+            if (crouchTogglePressed && Time.unscaledTime - _lastCrouchToggleTime > 0.08f)
+            {
+                _lastCrouchToggleTime = Time.unscaledTime;
+                if (_isCrouchToggled)
+                {
+                    if (CanStandUp()) _isCrouchToggled = false;
+                }
+                else
+                {
+                    _isCrouchToggled = true;
+                }
+            }
+
+            if (sprintInput && _isCrouchToggled && CanStandUp())
+            {
+                _isCrouchToggled = false;
+            }
+
+            if (jumpPressed && _isCrouchToggled && CanStandUp())
+            {
+                _isCrouchToggled = false;
+            }
+
+            bool wantsCrouch = _isCrouchToggled;
+            if (!wantsCrouch && _isCrouching && !CanStandUp())
+            {
+                wantsCrouch = true;
+            }
+
+            _isCrouching = wantsCrouch;
+            _isSprinting = !_isCrouching && sprintInput;
+
+            UpdateCrouchBodyAndCamera(Time.deltaTime);
 
             if (moveInput.magnitude < gamepadDeadzone)
             {
@@ -494,11 +690,11 @@ namespace EcholocationGame
                 moveInput.Normalize();
             }
 
-            float targetSpeed = isSprinting ? sprintSpeed : walkSpeed;
+            float targetSpeed = _isCrouching ? crouchSpeed : (_isSprinting ? sprintSpeed : walkSpeed);
             Vector3 moveWorld = (transform.right * moveInput.x + transform.forward * moveInput.y) * targetSpeed;
 
             // Saat mulai melompat (lepas landas), TIDAK memancarkan echolocation (baru muncul saat menyentuh tanah)
-            if (jumpPressed && isGrounded)
+            if (jumpPressed && isGrounded && !_isCrouching)
             {
                 _velocity.y = Mathf.Sqrt(jumpHeight * -2f * gravity);
                 _airborneTimer = 0.01f;
@@ -521,19 +717,22 @@ namespace EcholocationGame
                     _stepCycleDistance = 0f;
                     if (EcholocationManager.Instance != null)
                     {
-                        EcholocationManager.Instance.EmitFootstepPulse(GetFootPosition(), isSprinting);
+                        EcholocationManager.Instance.EmitFootstepPulse(GetFootPosition(), _isSprinting, _isCrouching);
                     }
                 }
                 else
                 {
                     _stepCycleDistance += stepDelta;
-                    float threshold = isSprinting ? sprintStepDistance : walkStepDistance;
+                    float threshold = _isCrouching
+                        ? crouchStepDistance
+                        : (_isSprinting ? sprintStepDistance : walkStepDistance);
+
                     if (_stepCycleDistance >= threshold)
                     {
                         _stepCycleDistance -= threshold;
                         if (EcholocationManager.Instance != null)
                         {
-                            EcholocationManager.Instance.EmitFootstepPulse(GetFootPosition(), isSprinting);
+                            EcholocationManager.Instance.EmitFootstepPulse(GetFootPosition(), _isSprinting, _isCrouching);
                         }
                     }
                 }
@@ -545,11 +744,186 @@ namespace EcholocationGame
             }
         }
 
+        private void UpdateNearbyInteractables()
+        {
+            _hoveredPickup = null;
+            _nearbyDoor = null;
+            _crosshairDotColor = Color.white;
+            _hasCrosshairTarget = false;
+
+            if (playerCamera == null) return;
+
+            float bestScore = float.MaxValue;
+            Vector3 camPos = playerCamera.position;
+            Vector3 camFwd = playerCamera.forward;
+
+            for (int i = EchoPickupItem.ActivePickups.Count - 1; i >= 0; i--)
+            {
+                EchoPickupItem item = EchoPickupItem.ActivePickups[i];
+                if (item == null || !item.IsReadyToPickup) continue;
+
+                Vector3 toItem = item.transform.position - transform.position;
+                float dist = toItem.magnitude;
+                if (dist > pickupRange) continue;
+
+                // Prioritaskan barang yang dilihat kamera & paling dekat
+                Vector3 dirFromCam = (item.transform.position - camPos).normalized;
+                float aimPenalty = (1f - Vector3.Dot(camFwd, dirFromCam)) * 1.4f;
+                float score = dist + aimPenalty;
+                if (score < bestScore)
+                {
+                    bestScore = score;
+                    _hoveredPickup = item;
+                }
+            }
+
+            if (EcholocationExitDoor.Instance != null && !EcholocationExitDoor.Instance.isUnlocked)
+            {
+                float distToDoor = Vector3.Distance(transform.position, EcholocationExitDoor.Instance.transform.position);
+                if (distToDoor <= EcholocationExitDoor.Instance.interactDistance)
+                {
+                    _nearbyDoor = EcholocationExitDoor.Instance;
+                }
+            }
+
+            // Crosshair titik indikator: berubah warna saat kursor mendekati/mengarah ke barang lempar, kunci kuning, atau pintu hijau
+            RaycastHit[] hits = Physics.SphereCastAll(camPos, 0.25f, camFwd, 4.2f, ~0, QueryTriggerInteraction.Collide);
+            if (hits != null && hits.Length > 0)
+            {
+                System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    Collider hitCol = hits[i].collider;
+                    if (hitCol == null || hitCol.transform.IsChildOf(transform)) continue;
+
+                    EchoPickupItem hitItem = hitCol.GetComponentInParent<EchoPickupItem>();
+                    if (hitItem != null && hitItem.IsReadyToPickup)
+                    {
+                        _hasCrosshairTarget = true;
+                        _crosshairDotColor = GetCrosshairColorForItem(hitItem.itemType);
+                        break;
+                    }
+
+                    EcholocationExitDoor hitDoor = hitCol.GetComponentInParent<EcholocationExitDoor>();
+                    if (hitDoor != null && !hitDoor.isUnlocked)
+                    {
+                        _hasCrosshairTarget = true;
+                        _crosshairDotColor = new Color(0.18f, 1.0f, 0.35f, 1f);
+                        break;
+                    }
+
+                    if (!hitCol.isTrigger)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (!_hasCrosshairTarget)
+            {
+                if (_hoveredPickup != null && _hoveredPickup.IsReadyToPickup)
+                {
+                    Vector3 toCamItem = (_hoveredPickup.transform.position - camPos).normalized;
+                    if (Vector3.Dot(camFwd, toCamItem) >= 0.80f && HasClearLineOfSight(camPos, _hoveredPickup.transform.position, _hoveredPickup.transform))
+                    {
+                        _hasCrosshairTarget = true;
+                        _crosshairDotColor = GetCrosshairColorForItem(_hoveredPickup.itemType);
+                    }
+                }
+                else if (_nearbyDoor != null && !_nearbyDoor.isUnlocked)
+                {
+                    Vector3 doorCenter = _nearbyDoor.transform.position + Vector3.up * 1.4f;
+                    Vector3 toCamDoor = (doorCenter - camPos).normalized;
+                    if (Vector3.Dot(camFwd, toCamDoor) >= 0.72f && HasClearLineOfSight(camPos, doorCenter, _nearbyDoor.transform))
+                    {
+                        _hasCrosshairTarget = true;
+                        _crosshairDotColor = new Color(0.18f, 1.0f, 0.35f, 1f);
+                    }
+                }
+            }
+        }
+
+        private static Color GetCrosshairColorForItem(EchoItemType itemType)
+        {
+            return itemType == EchoItemType.Kunci
+                ? new Color(1.0f, 0.90f, 0.12f, 1f)
+                : new Color(0.35f, 0.92f, 1.0f, 1f);
+        }
+
+        private bool HasClearLineOfSight(Vector3 fromPos, Vector3 targetPos, Transform targetRoot)
+        {
+            if (Physics.Linecast(fromPos, targetPos, out RaycastHit hit, ~0, QueryTriggerInteraction.Ignore))
+            {
+                return hit.transform.IsChildOf(targetRoot) || hit.transform.IsChildOf(transform);
+            }
+            return true;
+        }
+
+        private Texture2D GetCrosshairDotTexture()
+        {
+            if (_crosshairDotTex != null) return _crosshairDotTex;
+
+            const int size = 64;
+            _crosshairDotTex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            float center = (size - 1) * 0.5f;
+            float outerR = size * 0.41f;
+            float innerR = size * 0.28f;
+            Color[] pixels = new Color[size * size];
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x - center;
+                    float dy = y - center;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float outerA = Mathf.Clamp01(outerR - dist + 0.85f);
+                    float innerA = Mathf.Clamp01(dist - innerR + 0.85f);
+                    float alpha = Mathf.Min(outerA, innerA);
+                    pixels[y * size + x] = new Color(1f, 1f, 1f, alpha);
+                }
+            }
+
+            _crosshairDotTex.SetPixels(pixels);
+            _crosshairDotTex.Apply();
+            return _crosshairDotTex;
+        }
+
+        private void ShowToast(string message, float duration = 2.0f)
+        {
+            _toastMessage = message;
+            _toastExpireTime = Time.time + duration;
+        }
+
+        private bool TrySwitchToAvailableThrowableSlot()
+        {
+            if (_selectedQuickSlot < 3 && _itemCounts[_selectedQuickSlot] > 0)
+            {
+                return true;
+            }
+
+            for (int i = 0; i < 3; i++)
+            {
+                if (_itemCounts[i] > 0)
+                {
+                    SelectQuickSlot(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private void HandleThrowAndPingInput()
         {
             bool throwDown = _actionThrowPressedThisFrame;
             bool throwHeld = _actionThrowHeld;
             bool throwUp = _actionThrowReleasedThisFrame;
+            bool interactDown = _actionInteractQueued;
             bool manualPingDown = _actionPingQueued;
 
 #if ENABLE_INPUT_SYSTEM
@@ -577,6 +951,7 @@ namespace EcholocationGame
                 throwDown |= kb.fKey.wasPressedThisFrame;
                 throwHeld |= kb.fKey.isPressed;
                 throwUp |= kb.fKey.wasReleasedThisFrame;
+                interactDown |= kb.eKey.wasPressedThisFrame;
                 manualPingDown |= kb.qKey.wasPressedThisFrame;
             }
 
@@ -589,7 +964,8 @@ namespace EcholocationGame
                 throwDown |= gpAttackDown;
                 throwHeld |= gpAttackHeld;
                 throwUp |= gpAttackUp;
-                manualPingDown |= gp.buttonNorth.wasPressedThisFrame;
+                interactDown |= gp.buttonNorth.wasPressedThisFrame;
+                manualPingDown |= gp.rightStickButton.wasPressedThisFrame;
             }
 
             if (js != null)
@@ -610,21 +986,86 @@ namespace EcholocationGame
                 throwDown |= jsAttackDown;
                 throwHeld |= jsAttackHeld;
                 throwUp |= jsAttackUp;
-                manualPingDown |= WasJoystickButtonPressedThisFrame(js, "button1");
+                interactDown |= WasJoystickButtonPressedThisFrame(js, "button1");
             }
 #endif
 
+            // Ambil barang / Kunci Kuning / Buka Pintu Hijau
+            if (interactDown)
+            {
+                if (_hoveredPickup != null && _hoveredPickup.IsReadyToPickup)
+                {
+                    EchoItemType pickedType = _hoveredPickup.Collect();
+                    int slotIdx = (int)pickedType;
+                    _itemCounts[slotIdx]++;
+
+                    if (pickedType == EchoItemType.Kunci)
+                    {
+                        ShowToast("Kunci Kuning Diambil! Menuju Pintu Hijau!", 2.6f);
+                        SelectQuickSlot(3);
+                    }
+                    else
+                    {
+                        ShowToast($"Mengambil {GetSlotDisplayName(slotIdx)} (+1)", 1.5f);
+                        if (_selectedQuickSlot >= 3 || _itemCounts[_selectedQuickSlot] <= 0)
+                        {
+                            SelectQuickSlot(slotIdx);
+                        }
+                        else
+                        {
+                            RebuildHeldPreviewObject();
+                        }
+                    }
+                    _hoveredPickup = null;
+                }
+                else if (_nearbyDoor != null)
+                {
+                    if (_nearbyDoor.TryUnlockAndOpen(this))
+                    {
+                        ShowToast("Pintu Keluar Terbuka!", 3.0f);
+                    }
+                    else
+                    {
+                        ShowToast("Pintu Terkunci! Cari Kunci Kuning terlebih dahulu!", 2.2f);
+                    }
+                }
+            }
+
+            // Jika sedang memilih slot Kunci di dekat Pintu dan menekan aksi, bisa langsung buka pintu juga
+            if (throwDown && _selectedQuickSlot == 3 && _nearbyDoor != null)
+            {
+                if (_nearbyDoor.TryUnlockAndOpen(this))
+                {
+                    ShowToast("Pintu Keluar Terbuka!", 3.0f);
+                }
+                else
+                {
+                    ShowToast("Pintu Terkunci! Cari Kunci Kuning!", 2.2f);
+                }
+                return;
+            }
+
             if (throwDown && Time.time - _lastThrowTime >= throwCooldown)
             {
-                _isChargingThrow = true;
-                _chargeStartTime = Time.time;
+                if (TrySwitchToAvailableThrowableSlot())
+                {
+                    _isChargingThrow = true;
+                    _chargeStartTime = Time.time;
+                }
+                else
+                {
+                    ShowToast("Barang lempar habis! Ambil barang yang tergeletak di arena.", 2.0f);
+                }
             }
 
             if (_isChargingThrow && (!throwHeld || throwUp))
             {
-                float chargeRatio = Mathf.Clamp01((Time.time - _chargeStartTime) / maxChargeTime);
-                float throwForce = Mathf.Lerp(minThrowForce, maxThrowForce, chargeRatio);
-                ThrowSmallObject(throwForce);
+                if (TrySwitchToAvailableThrowableSlot())
+                {
+                    float chargeRatio = Mathf.Clamp01((Time.time - _chargeStartTime) / maxChargeTime);
+                    float throwForce = Mathf.Lerp(minThrowForce, maxThrowForce, chargeRatio);
+                    ThrowSmallObject(throwForce);
+                }
                 _isChargingThrow = false;
                 _lastThrowTime = Time.time;
             }
@@ -655,6 +1096,10 @@ namespace EcholocationGame
         private void ThrowSmallObject(float force)
         {
             if (playerCamera == null) return;
+            int slotIdx = (int)currentThrowShape;
+            if (slotIdx < 0 || slotIdx > 2 || _itemCounts[slotIdx] <= 0) return;
+
+            _itemCounts[slotIdx] = Mathf.Max(0, _itemCounts[slotIdx] - 1);
 
             Vector3 spawnPos = playerCamera.position + playerCamera.forward * 0.65f + playerCamera.right * 0.22f - playerCamera.up * 0.12f;
             Vector3 throwDir = (playerCamera.forward + Vector3.up * 0.08f).normalized;
@@ -666,13 +1111,13 @@ namespace EcholocationGame
             switch (currentThrowShape)
             {
                 case ThrowableShape.BolaKecil:
-                    thrownObj = EcholocationMeshBuilder.CreateSphere("Thrown_SmallSphere", spawnPos, scale, null, 0.25f);
+                    thrownObj = EcholocationMeshBuilder.CreateSphere("Thrown_SmallSphere", spawnPos, scale, null, 0f);
                     break;
                 case ThrowableShape.SegitigaKecil:
-                    thrownObj = EcholocationMeshBuilder.CreatePyramid("Thrown_SmallTriangle", spawnPos, scale * 1.15f, rot, null, true, 0.25f);
+                    thrownObj = EcholocationMeshBuilder.CreatePyramid("Thrown_SmallTriangle", spawnPos, scale * 1.15f, rot, null, true, 0f);
                     break;
                 default:
-                    thrownObj = EcholocationMeshBuilder.CreateBox("Thrown_SmallBox", spawnPos, scale, rot, null, 0.25f);
+                    thrownObj = EcholocationMeshBuilder.CreateBox("Thrown_SmallBox", spawnPos, scale, rot, null, 0f);
                     break;
             }
 
@@ -695,7 +1140,8 @@ namespace EcholocationGame
             rb.linearVelocity = throwDir * force;
             rb.angularVelocity = Random.insideUnitSphere * 8f;
 
-            thrownObj.AddComponent<ThrowableEchoObject>();
+            ThrowableEchoObject echoComp = thrownObj.AddComponent<ThrowableEchoObject>();
+            echoComp.ConfigureAsThrownPickup((EchoItemType)slotIdx);
 
             // HANYA suara lemparan, TIDAK ADA echolocation saat dilempar (echolocation baru muncul saat objek tertabrak!)
             if (EcholocationManager.Instance != null)
@@ -704,6 +1150,13 @@ namespace EcholocationGame
             }
 
             _throwAnimTimer = 0.22f;
+
+            // Jika stok bentuk ini habis, pindah otomatis ke barang lempar lain yang masih ada, atau kosongkan tangan
+            if (_itemCounts[slotIdx] <= 0)
+            {
+                TrySwitchToAvailableThrowableSlot();
+            }
+            RebuildHeldPreviewObject();
         }
 
         private void BuildHandViewModel()
@@ -761,6 +1214,23 @@ namespace EcholocationGame
             if (_heldPreviewObject != null)
             {
                 Destroy(_heldPreviewObject.gameObject);
+                _heldPreviewObject = null;
+            }
+
+            if (_selectedQuickSlot == 3)
+            {
+                if (!HasKey) return;
+                GameObject keyPreview = EcholocationMeshBuilder.CreateYellowKeyVisual("ViewModel_HeldKey", Vector3.zero, _handViewModelRoot, false);
+                keyPreview.transform.localPosition = new Vector3(-0.02f, 0.055f, 0.12f);
+                keyPreview.transform.localRotation = Quaternion.Euler(10f, 75f, 20f);
+                keyPreview.transform.localScale = Vector3.one * 0.28f;
+                _heldPreviewObject = keyPreview.transform;
+                return;
+            }
+
+            if (_itemCounts[_selectedQuickSlot] <= 0)
+            {
+                return;
             }
 
             Vector3 previewScale = Vector3.one * 0.095f;
@@ -782,6 +1252,17 @@ namespace EcholocationGame
             preview.transform.localRotation = Quaternion.Euler(18f, 32f, 10f);
             RemoveCollider(preview);
             _heldPreviewObject = preview.transform;
+        }
+
+        private static string GetSlotDisplayName(int slotIdx)
+        {
+            return slotIdx switch
+            {
+                1 => "Bola Kecil",
+                2 => "Segitiga Kecil",
+                3 => "Kunci Kuning",
+                _ => "Balok Kecil"
+            };
         }
 
         private void UpdateHandViewModelAnimation()
@@ -829,7 +1310,41 @@ namespace EcholocationGame
 
         private Vector3 GetFootPosition()
         {
-            return new Vector3(transform.position.x, transform.position.y - (_controller.height * 0.5f) + 0.05f, transform.position.z);
+            return new Vector3(transform.position.x, transform.position.y + _controller.center.y - (_controller.height * 0.5f) + 0.05f, transform.position.z);
+        }
+
+        private void UpdateCrouchBodyAndCamera(float dt)
+        {
+            float targetHeight = _isCrouching ? crouchHeight : standingHeight;
+            float newHeight = Mathf.Lerp(_controller.height, targetHeight, dt * crouchTransitionSpeed);
+            _controller.height = newHeight;
+
+            // Pertahankan posisi kaki di bawah tetap konstan saat tinggi kapsul berubah
+            float targetCenterY = -(standingHeight - newHeight) * 0.5f;
+            _controller.center = new Vector3(0f, targetCenterY, 0f);
+
+            if (playerCamera != null)
+            {
+                float targetCamY = _isCrouching ? crouchCameraY : standingCameraY;
+                Vector3 camPos = playerCamera.localPosition;
+                camPos.y = Mathf.Lerp(camPos.y, targetCamY, dt * crouchTransitionSpeed);
+                playerCamera.localPosition = camPos;
+            }
+        }
+
+        private bool CanStandUp()
+        {
+            float checkRadius = Mathf.Max(0.2f, _controller.radius * 0.85f);
+            Vector3 headCenter = transform.position + Vector3.up * (standingHeight * 0.5f - checkRadius);
+            Collider[] hits = Physics.OverlapSphere(headCenter, checkRadius, ~0, QueryTriggerInteraction.Ignore);
+            foreach (Collider hit in hits)
+            {
+                if (hit == null || hit == _controller) continue;
+                if (hit.transform.IsChildOf(transform)) continue;
+                if (hit.GetComponent<ThrowableEchoObject>() != null) continue;
+                return false;
+            }
+            return true;
         }
 
         private static void LockCursor(bool locked)
@@ -838,24 +1353,19 @@ namespace EcholocationGame
             Cursor.visible = !locked;
         }
 
-        private string GetConnectedControllerStatus()
-        {
-#if ENABLE_INPUT_SYSTEM
-            if (Gamepad.current != null)
-            {
-                return $"Gamepad Aktif ({Gamepad.current.displayName})";
-            }
-            if (Joystick.current != null)
-            {
-                return $"USB Gamepad Aktif ({Joystick.current.displayName})";
-            }
-#endif
-            return "Keyboard & Mouse (Colok Gamepad untuk langsung pakai)";
-        }
-
         private void OnGUI()
         {
+            if (ResonanceEchoMenuUI.IsGamePaused) return;
+
+            if (EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached)
+            {
+                DrawVictoryOverlay();
+                return;
+            }
+
             DrawEcholocationIndicatorBar();
+            DrawQuickAccessBar();
+            DrawInteractionAndToastPrompts();
 
             // Red flash overlay when caught by the Monster
             float timeSinceCatch = Time.time - EcholocationEnemy.LastCatchTime;
@@ -876,38 +1386,12 @@ namespace EcholocationGame
                 GUI.Label(new Rect(0, Screen.height * 0.35f, Screen.width, 60f), "TERTANGKAP MONSTER! POSISI DIRESET", alertStyle);
             }
 
-            if (!_showHud) return;
-
-            string shapeName = currentThrowShape switch
-            {
-                ThrowableShape.BolaKecil => "Bola Kecil (Sphere)",
-                ThrowableShape.SegitigaKecil => "Segitiga Kecil (Pyramid)",
-                _ => "Balok Kecil (Cube)"
-            };
-
-            string info =
-                "<b>RESONANCE ECHO</b>  <color=#88FFAA>[" + GetConnectedControllerStatus() + "]</color>\n" +
-                "• <b>Analog Kiri / WASD</b> : Melangkah | <b>L3 / R1 (Btn6) / Shift</b> : Lari\n" +
-                "• <b>Analog Kanan (Z/ZR) / Mouse</b> : Putar Kamera\n" +
-                "• <b>Tombol Bawah (Cross/A/Btn2) / Space</b> : Lompat (Echo Saat Mendarat)\n" +
-                "• <b>Kotak (X/Btn3) / R2 / Klik Kiri / F</b> : Tahan & Lepas Lempar Objek\n" +
-                "• <b>D-Pad Kiri-Kanan / L1-R1 / 1-2-3</b> : Ganti Objek [" + shapeName + "]\n" +
-                "• <b>Segitiga (Y/Btn1) / Q</b> : Ping Manual | <b>Bulat (B) / H</b> : HUD";
-
-            GUI.color = new Color(0f, 0f, 0f, 0.74f);
-            GUI.Box(new Rect(14, 14, 555, 158), "");
-            GUI.color = Color.white;
-            GUI.Label(new Rect(24, 20, 540, 148), info, new GUIStyle(GUI.skin.label)
-            {
-                richText = true,
-                fontSize = 13,
-                normal = { textColor = new Color(0.92f, 0.92f, 0.92f, 0.92f) }
-            });
-
-            // Crosshair dot in center
+            // Crosshair lingkaran kosong di tengah layar (putih default; berubah warna saat mendekati barang lempar, kunci, atau pintu)
             float cx = Screen.width * 0.5f;
             float cy = Screen.height * 0.5f;
-            GUI.DrawTexture(new Rect(cx - 2f, cy - 2f, 4f, 4f), Texture2D.whiteTexture);
+            float dotSize = _hasCrosshairTarget ? 18f : 14f;
+            GUI.color = _crosshairDotColor;
+            GUI.DrawTexture(new Rect(cx - dotSize * 0.5f, cy - dotSize * 0.5f, dotSize, dotSize), GetCrosshairDotTexture());
 
             // Throw charge bar
             if (_isChargingThrow)
@@ -922,9 +1406,390 @@ namespace EcholocationGame
             }
         }
 
+        private void DrawInteractionAndToastPrompts()
+        {
+            float cx = Screen.width * 0.5f;
+
+            if (Time.time < _toastExpireTime && !string.IsNullOrEmpty(_toastMessage))
+            {
+                GUIStyle tStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 14,
+                    fontStyle = FontStyle.Bold,
+                    normal = { textColor = new Color(1f, 0.95f, 0.7f, 1f) }
+                };
+                GUI.color = Color.white;
+                GUI.Label(new Rect(cx - 240f, Screen.height - 140f, 480f, 30f), _toastMessage, tStyle);
+            }
+        }
+
+        private void DrawQuickAccessBar()
+        {
+            if (_quickSlotSlideProgress < 1f)
+            {
+                _quickSlotSlideProgress = Mathf.Min(1f, _quickSlotSlideProgress + Time.deltaTime / 0.24f);
+            }
+
+            float circleSize = Mathf.Clamp(Screen.height * 0.29f, 180f, 320f);
+            float circleX = Screen.width - circleSize - 32f;
+            float circleY = Screen.height - circleSize - 38f;
+
+            // Status kunci kecil di atas lingkaran jika pemain sudah memegang Kunci Kuning namun sedang memilih item lempar
+            if (HasKey && _selectedQuickSlot != 3)
+            {
+                GUIStyle keyHintStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = Mathf.Clamp(Mathf.RoundToInt(circleSize * 0.055f), 12, 16),
+                    fontStyle = FontStyle.Bold,
+                    normal = { textColor = new Color(1f, 0.90f, 0.12f, 0.95f) }
+                };
+                GUI.color = Color.white;
+                GUI.Label(new Rect(circleX - 10f, circleY - 26f, circleSize + 20f, 22f), "KUNCI KUNING: ADA", keyHintStyle);
+            }
+
+            // 1. Latar lingkaran gelap
+            GUI.color = new Color(0.05f, 0.06f, 0.08f, 0.90f);
+            GUI.DrawTexture(new Rect(circleX, circleY, circleSize, circleSize), GetQuickCircleBgTexture());
+
+            // 2. Konten ikon benda di dalam lingkaran dengan transisi geser ke kiri saat ganti benda
+            float innerInset = circleSize * 0.10f;
+            float innerSize = circleSize - innerInset * 2f;
+            GUI.BeginGroup(new Rect(circleX + innerInset, circleY + innerInset, innerSize, innerSize));
+
+            if (_quickSlotSlideProgress < 1f)
+            {
+                float ease = 1f - Mathf.Pow(1f - _quickSlotSlideProgress, 3f);
+                float slideSpan = innerSize * 0.88f;
+                DrawQuickCircleSlotContent(_previousQuickSlot, innerSize, circleSize, Mathf.Lerp(0f, -slideSpan, ease), 1f - ease);
+                DrawQuickCircleSlotContent(_selectedQuickSlot, innerSize, circleSize, Mathf.Lerp(slideSpan, 0f, ease), ease);
+            }
+            else
+            {
+                DrawQuickCircleSlotContent(_selectedQuickSlot, innerSize, circleSize, 0f, 1f);
+            }
+
+            GUI.EndGroup();
+
+            // 3. Garis tepi lingkaran luar
+            bool isKeySlot = _selectedQuickSlot == 3;
+            bool hasSelected = _itemCounts[_selectedQuickSlot] > 0;
+            Color ringColor = isKeySlot
+                ? (hasSelected ? new Color(1f, 0.90f, 0.15f, 1f) : new Color(0.65f, 0.58f, 0.20f, 0.45f))
+                : (hasSelected ? new Color(0.70f, 0.95f, 1f, 0.95f) : new Color(1f, 1f, 1f, 0.32f));
+            GUI.color = ringColor;
+            GUI.DrawTexture(new Rect(circleX, circleY, circleSize, circleSize), GetQuickCircleRingTexture());
+
+            // 4. Nama benda tepat di bawah lingkaran
+            int nameFontSize = Mathf.Clamp(Mathf.RoundToInt(circleSize * 0.065f), 13, 20);
+            GUIStyle nameStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = nameFontSize,
+                fontStyle = FontStyle.Bold,
+                normal = { textColor = hasSelected ? Color.white : new Color(0.55f, 0.55f, 0.55f, 0.85f) }
+            };
+            GUI.color = Color.white;
+            GUI.Label(new Rect(circleX - 20f, circleY + circleSize + 4f, circleSize + 40f, 28f), GetSlotDisplayName(_selectedQuickSlot), nameStyle);
+        }
+
+        private void DrawQuickCircleSlotContent(int slotIndex, float innerSize, float circleSize, float offsetX, float alpha)
+        {
+            if (alpha <= 0.01f) return;
+
+            bool isKeySlot = slotIndex == 3;
+            bool hasItem = _itemCounts[slotIndex] > 0;
+
+            Color tint = isKeySlot
+                ? (hasItem ? new Color(1f, 0.90f, 0.12f, alpha) : new Color(0.45f, 0.40f, 0.16f, 0.50f * alpha))
+                : (hasItem ? new Color(0.86f, 0.98f, 1f, alpha) : new Color(0.42f, 0.42f, 0.42f, 0.50f * alpha));
+
+            float iconSize = innerSize * 0.64f;
+            float cx = innerSize * 0.5f + offsetX;
+            float cy = innerSize * 0.43f;
+            GUI.color = tint;
+            GUI.DrawTexture(new Rect(cx - iconSize * 0.5f, cy - iconSize * 0.5f, iconSize, iconSize), GetItemIconTexture(slotIndex));
+
+            string countText = isKeySlot ? (hasItem ? "ADA" : "0/1") : $"x{_itemCounts[slotIndex]}";
+            Color countColor = hasItem
+                ? (isKeySlot ? new Color(1f, 0.90f, 0.12f, alpha) : new Color(1f, 1f, 1f, alpha))
+                : new Color(0.52f, 0.52f, 0.52f, alpha);
+
+            int countFontSize = Mathf.Clamp(Mathf.RoundToInt(circleSize * 0.085f), 14, 26);
+            GUIStyle countStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = countFontSize,
+                fontStyle = FontStyle.Bold,
+                normal = { textColor = countColor }
+            };
+            GUI.color = Color.white;
+            GUI.Label(new Rect(offsetX, innerSize - countFontSize - 10f, innerSize, countFontSize + 8f), countText, countStyle);
+        }
+
+        private Texture2D GetQuickCircleBgTexture()
+        {
+            if (_quickCircleBgTex != null) return _quickCircleBgTex;
+
+            const int size = 256;
+            _quickCircleBgTex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            float center = (size - 1) * 0.5f;
+            float radius = size * 0.475f;
+            Color[] pixels = new Color[size * size];
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x - center;
+                    float dy = y - center;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01(radius - dist + 0.9f);
+                    pixels[y * size + x] = new Color(1f, 1f, 1f, a);
+                }
+            }
+
+            _quickCircleBgTex.SetPixels(pixels);
+            _quickCircleBgTex.Apply();
+            return _quickCircleBgTex;
+        }
+
+        private Texture2D GetQuickCircleRingTexture()
+        {
+            if (_quickCircleRingTex != null) return _quickCircleRingTex;
+
+            const int size = 256;
+            _quickCircleRingTex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            float center = (size - 1) * 0.5f;
+            float outerR = size * 0.475f;
+            float innerR = outerR - 4.8f;
+            Color[] pixels = new Color[size * size];
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x - center;
+                    float dy = y - center;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float outerA = Mathf.Clamp01(outerR - dist + 0.7f);
+                    float innerA = Mathf.Clamp01(dist - innerR + 0.7f);
+                    pixels[y * size + x] = new Color(1f, 1f, 1f, Mathf.Min(outerA, innerA));
+                }
+            }
+
+            _quickCircleRingTex.SetPixels(pixels);
+            _quickCircleRingTex.Apply();
+            return _quickCircleRingTex;
+        }
+
+        private Texture2D GetItemIconTexture(int slotIndex)
+        {
+            if (_itemIconTextures == null)
+            {
+                _itemIconTextures = new Texture2D[4];
+            }
+
+            int idx = Mathf.Clamp(slotIndex, 0, 3);
+            if (_itemIconTextures[idx] != null) return _itemIconTextures[idx];
+
+            const int size = 96;
+            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            Color[] px = new Color[size * size];
+            for (int i = 0; i < px.Length; i++) px[i] = new Color(1f, 1f, 1f, 0f);
+
+            switch (idx)
+            {
+                case 0: // Balok Kecil (Kubus isometrik)
+                {
+                    Vector2 c = new Vector2(48f, 48f);
+                    Vector2 top = new Vector2(48f, 75f);
+                    Vector2 topR = new Vector2(72f, 61.5f);
+                    Vector2 botR = new Vector2(72f, 34.5f);
+                    Vector2 bot = new Vector2(48f, 21f);
+                    Vector2 botL = new Vector2(24f, 34.5f);
+                    Vector2 topL = new Vector2(24f, 61.5f);
+
+                    RasterizeSegment(px, size, top, topR, 2.6f);
+                    RasterizeSegment(px, size, topR, botR, 2.6f);
+                    RasterizeSegment(px, size, botR, bot, 2.6f);
+                    RasterizeSegment(px, size, bot, botL, 2.6f);
+                    RasterizeSegment(px, size, botL, topL, 2.6f);
+                    RasterizeSegment(px, size, topL, top, 2.6f);
+                    RasterizeSegment(px, size, c, topL, 2.4f);
+                    RasterizeSegment(px, size, c, topR, 2.4f);
+                    RasterizeSegment(px, size, c, bot, 2.4f);
+                    break;
+                }
+                case 1: // Bola Kecil (Lingkaran + garis lintang/bujur 3D)
+                {
+                    Vector2 center = new Vector2(48f, 48f);
+                    RasterizeRing(px, size, center, 26f, 3.0f);
+                    for (int i = 0; i < 24; i++)
+                    {
+                        float a0 = i / 24f * Mathf.PI * 2f;
+                        float a1 = (i + 1) / 24f * Mathf.PI * 2f;
+                        Vector2 e0 = new Vector2(48f + Mathf.Cos(a0) * 26f, 48f + Mathf.Sin(a0) * 9.5f);
+                        Vector2 e1 = new Vector2(48f + Mathf.Cos(a1) * 26f, 48f + Mathf.Sin(a1) * 9.5f);
+                        RasterizeSegment(px, size, e0, e1, 1.8f);
+
+                        Vector2 m0 = new Vector2(48f + Mathf.Cos(a0) * 11f, 48f + Mathf.Sin(a0) * 26f);
+                        Vector2 m1 = new Vector2(48f + Mathf.Cos(a1) * 11f, 48f + Mathf.Sin(a1) * 26f);
+                        RasterizeSegment(px, size, m0, m1, 1.8f);
+                    }
+                    break;
+                }
+                case 2: // Segitiga Kecil (Limas 3D)
+                {
+                    Vector2 apex = new Vector2(48f, 75f);
+                    Vector2 baseL = new Vector2(22f, 29f);
+                    Vector2 baseF = new Vector2(49f, 20f);
+                    Vector2 baseR = new Vector2(74f, 31f);
+
+                    RasterizeSegment(px, size, apex, baseL, 2.7f);
+                    RasterizeSegment(px, size, apex, baseF, 2.5f);
+                    RasterizeSegment(px, size, apex, baseR, 2.7f);
+                    RasterizeSegment(px, size, baseL, baseF, 2.7f);
+                    RasterizeSegment(px, size, baseF, baseR, 2.7f);
+                    RasterizeSegment(px, size, baseL, baseR, 1.6f);
+                    break;
+                }
+                case 3: // Kunci Kuning
+                {
+                    RasterizeRing(px, size, new Vector2(30f, 49f), 11.5f, 3.6f);
+                    RasterizeSegment(px, size, new Vector2(41f, 49f), new Vector2(76f, 49f), 3.6f);
+                    RasterizeSegment(px, size, new Vector2(61f, 49f), new Vector2(61f, 35f), 3.4f);
+                    RasterizeSegment(px, size, new Vector2(72f, 49f), new Vector2(72f, 32f), 3.4f);
+                    break;
+                }
+            }
+
+            tex.SetPixels(px);
+            tex.Apply();
+            _itemIconTextures[idx] = tex;
+            return tex;
+        }
+
+        private static void RasterizeSegment(Color[] px, int size, Vector2 a, Vector2 b, float thickness)
+        {
+            float halfT = thickness * 0.5f;
+            int minX = Mathf.Max(0, Mathf.FloorToInt(Mathf.Min(a.x, b.x) - halfT - 2f));
+            int maxX = Mathf.Min(size - 1, Mathf.CeilToInt(Mathf.Max(a.x, b.x) + halfT + 2f));
+            int minY = Mathf.Max(0, Mathf.FloorToInt(Mathf.Min(a.y, b.y) - halfT - 2f));
+            int maxY = Mathf.Min(size - 1, Mathf.CeilToInt(Mathf.Max(a.y, b.y) + halfT + 2f));
+
+            Vector2 ab = b - a;
+            float lenSq = Mathf.Max(0.0001f, ab.sqrMagnitude);
+
+            for (int y = minY; y <= maxY; y++)
+            {
+                for (int x = minX; x <= maxX; x++)
+                {
+                    Vector2 p = new Vector2(x, y);
+                    float t = Mathf.Clamp01(Vector2.Dot(p - a, ab) / lenSq);
+                    float dist = Vector2.Distance(p, a + ab * t);
+                    float alpha = Mathf.Clamp01(halfT - dist + 0.75f);
+                    if (alpha > px[y * size + x].a)
+                    {
+                        px[y * size + x] = new Color(1f, 1f, 1f, alpha);
+                    }
+                }
+            }
+        }
+
+        private static void RasterizeRing(Color[] px, int size, Vector2 center, float radius, float thickness)
+        {
+            float halfT = thickness * 0.5f;
+            int minX = Mathf.Max(0, Mathf.FloorToInt(center.x - radius - halfT - 2f));
+            int maxX = Mathf.Min(size - 1, Mathf.CeilToInt(center.x + radius + halfT + 2f));
+            int minY = Mathf.Max(0, Mathf.FloorToInt(center.y - radius - halfT - 2f));
+            int maxY = Mathf.Min(size - 1, Mathf.CeilToInt(center.y + radius + halfT + 2f));
+
+            for (int y = minY; y <= maxY; y++)
+            {
+                for (int x = minX; x <= maxX; x++)
+                {
+                    float dist = Mathf.Abs(Vector2.Distance(new Vector2(x, y), center) - radius);
+                    float alpha = Mathf.Clamp01(halfT - dist + 0.75f);
+                    if (alpha > px[y * size + x].a)
+                    {
+                        px[y * size + x] = new Color(1f, 1f, 1f, alpha);
+                    }
+                }
+            }
+        }
+
+        private void DrawVictoryOverlay()
+        {
+            GUI.color = new Color(0f, 0f, 0f, 0.85f);
+            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+
+            float w = 520f;
+            float h = 250f;
+            float x = (Screen.width - w) * 0.5f;
+            float y = (Screen.height - h) * 0.5f;
+
+            GUI.color = new Color(0.05f, 0.08f, 0.06f, 0.96f);
+            GUI.DrawTexture(new Rect(x, y, w, h), Texture2D.whiteTexture);
+
+            GUI.color = new Color(0.20f, 1.0f, 0.38f, 0.9f);
+            GUI.DrawTexture(new Rect(x, y, w, 2f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(x, y + h - 2f, w, 2f), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(x, y, 2f, h), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(x + w - 2f, y, 2f, h), Texture2D.whiteTexture);
+
+            GUIStyle titleStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 26,
+                fontStyle = FontStyle.Bold,
+                normal = { textColor = new Color(0.25f, 1.0f, 0.45f, 1f) }
+            };
+            GUIStyle subStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 15,
+                normal = { textColor = new Color(0.9f, 0.9f, 0.9f, 1f) }
+            };
+
+            GUI.color = Color.white;
+            GUI.Label(new Rect(x, y + 28f, w, 40f), "SELAMAT! BERHASIL KABUR!", titleStyle);
+            GUI.Label(new Rect(x, y + 74f, w, 30f), "Kamu berhasil menemukan Kunci Kuning dan membuka Pintu Hijau.", subStyle);
+
+            if (GUI.Button(new Rect(x + 48f, y + 150f, 195f, 48f), "MAIN LAGI"))
+            {
+                Time.timeScale = 1f;
+                SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+            }
+
+            if (GUI.Button(new Rect(x + w - 243f, y + 150f, 195f, 48f), "MAIN MENU"))
+            {
+                Time.timeScale = 1f;
+                SceneManager.LoadScene("MainMenu");
+            }
+        }
+
         private void DrawEcholocationIndicatorBar()
         {
             float maxVal = EcholocationManager.Instance != null ? EcholocationManager.Instance.maxIndicatorValue : 100f;
+            float whiteRatio = EcholocationManager.Instance != null ? EcholocationManager.Instance.whiteCalmRatio : 0.15f;
+            float redRatio = EcholocationManager.Instance != null ? EcholocationManager.Instance.redAlertRatio : 0.55f;
             float norm = Mathf.Clamp01(_displayedIndicatorValue / Mathf.Max(1f, maxVal));
 
             float barWidth = 380f;
@@ -944,23 +1809,24 @@ namespace EcholocationGame
             GUI.color = new Color(0.02f, 0.02f, 0.02f, 1f);
             GUI.DrawTexture(new Rect(x, y, barWidth, barHeight), Texture2D.whiteTexture);
 
-            // Fill color based on echolocation intensity
+            // Fill color based on echolocation intensity (Putih -> Kuning/Oranye -> Merah)
             Color fillCol;
             string statusText;
-            if (norm < 0.15f)
+            if (norm < whiteRatio)
             {
-                fillCol = new Color(0.85f, 0.85f, 0.85f, 0.9f);
-                statusText = "RESONANCE ECHO: TENANG (Monster Patroli)";
+                fillCol = new Color(0.92f, 0.92f, 0.92f, 0.95f);
+                statusText = "RESONANCE ECHO: TENANG - PUTIH (Monster Berhenti Mengejar)";
             }
-            else if (norm < 0.55f)
+            else if (norm < redRatio)
             {
-                fillCol = Color.Lerp(new Color(1f, 0.85f, 0.2f, 1f), new Color(1f, 0.45f, 0.1f, 1f), (norm - 0.15f) / 0.4f);
-                statusText = "RESONANCE ECHO: WASPADA (Monster Mendekati Sumber Suara!)";
+                float t = Mathf.Clamp01((norm - whiteRatio) / Mathf.Max(0.01f, redRatio - whiteRatio));
+                fillCol = Color.Lerp(new Color(1f, 0.85f, 0.2f, 1f), new Color(1f, 0.5f, 0.1f, 1f), t);
+                statusText = "RESONANCE ECHO: WASPADA - KUNING (Belum Terdengar Monster)";
             }
             else
             {
                 fillCol = new Color(1f, 0.12f, 0.12f, 1f);
-                statusText = "RESONANCE ECHO: BAHAYA! (Monster Mengejar Titik Suara!)";
+                statusText = "RESONANCE ECHO: BAHAYA - MERAH! (Monster Mengejar Titik Suara!)";
             }
 
             GUI.color = fillCol;

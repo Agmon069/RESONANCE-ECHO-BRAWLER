@@ -33,6 +33,7 @@ namespace EcholocationGame
             public float duration;
             public float interiorReveal;
             public Color color;
+            public bool isPlayerEcho;
         }
 
         [Header("Material & Shader")]
@@ -40,23 +41,31 @@ namespace EcholocationGame
         [SerializeField] private Material sharedEchoMaterial;
 
         [Header("Footstep Pulse (Lebih Kecil dari Lempar Barang)")]
-        public float walkStepRadius = 5.5f;
-        public float sprintStepRadius = 8.5f;
-        public float stepExpandSpeed = 10.5f;
-        public float stepDuration = 1.75f;
+        public float crouchStepRadius = 5.2f;
+        public float crouchExpandSpeed = 9.0f;
+        public float crouchDuration = 1.45f;
+        public float crouchRingWidth = 0.14f;
+
+        public float walkStepRadius = 9.2f;
+        public float sprintStepRadius = 14.5f;
+        public float stepExpandSpeed = 13.0f;
+        public float sprintExpandSpeed = 16.5f;
+        public float stepDuration = 2.05f;
+        public float sprintDuration = 2.45f;
         public float stepRingWidth = 0.20f;
+        public float sprintRingWidth = 0.25f;
 
         [Header("Jump Landing Pulse (Muncul Saat Menyentuh Tanah)")]
-        public float jumpLandBaseRadius = 16.5f;
-        public float jumpLandMaxRadius = 21.0f;
-        public float jumpExpandSpeed = 15.5f;
-        public float jumpDuration = 2.8f;
+        public float jumpLandBaseRadius = 23.0f;
+        public float jumpLandMaxRadius = 29.0f;
+        public float jumpExpandSpeed = 19.0f;
+        public float jumpDuration = 3.2f;
 
         [Header("Thrown Object Impact Pulse (Besar Saat Tabrakan Pertama, Makin Kecil Tiap Pantulan)")]
-        public float throwFirstImpactRadius = 17.5f;
-        public float throwMaxImpactRadius = 22.0f;
-        public float throwExpandSpeed = 15.0f;
-        public float throwDuration = 2.9f;
+        public float throwFirstImpactRadius = 24.5f;
+        public float throwMaxImpactRadius = 31.0f;
+        public float throwExpandSpeed = 19.5f;
+        public float throwDuration = 3.4f;
         public float throwRingWidth = 0.26f;
 
         [Header("Echolocation Noise Indicator Bar (0 - 100)")]
@@ -64,9 +73,15 @@ namespace EcholocationGame
         public float indicatorValue = 0f;
         public float maxIndicatorValue = 100f;
         [Tooltip("Kecepatan turunnya Indicator Bar per detik saat tidak ada echolocation")]
-        public float indicatorDecayPerSecond = 13f;
+        public float indicatorDecayPerSecond = 18f;
+        [Tooltip("Rasio bar dimana indikator kembali putih dan Monster berhenti mengejar")]
+        [Range(0.01f, 0.5f)]
+        public float whiteCalmRatio = 0.15f;
+        [Tooltip("Rasio bar dimana indikator menjadi merah dan Monster mulai mendengar echolocation")]
+        [Range(0.2f, 1f)]
+        public float redAlertRatio = 0.55f;
         [Tooltip("Ambang batas Indicator Bar dimana Monster mulai mendekati sumber echolocation")]
-        public float monsterAttractThreshold = 12f;
+        public float monsterAttractThreshold = 55f;
 
         public Vector3 LastSoundOrigin { get; private set; }
         public float LastSoundRadius { get; private set; }
@@ -100,6 +115,21 @@ namespace EcholocationGame
                 return;
             }
             Instance = this;
+
+            // Safety defaults jika scene lama belum memiliki nilai field terbaru
+            if (crouchStepRadius <= 0.1f) crouchStepRadius = 5.2f;
+            if (crouchExpandSpeed <= 0.1f) crouchExpandSpeed = 9.0f;
+            if (crouchDuration <= 0.1f) crouchDuration = 1.45f;
+            if (crouchRingWidth <= 0.01f) crouchRingWidth = 0.14f;
+            if (sprintExpandSpeed <= 0.1f) sprintExpandSpeed = 16.5f;
+            if (sprintDuration <= 0.1f) sprintDuration = 2.45f;
+            if (sprintRingWidth <= 0.01f) sprintRingWidth = 0.25f;
+            if (whiteCalmRatio <= 0.01f) whiteCalmRatio = 0.15f;
+            if (redAlertRatio <= 0.01f) redAlertRatio = 0.55f;
+            if (monsterAttractThreshold < maxIndicatorValue * redAlertRatio)
+            {
+                monsterAttractThreshold = maxIndicatorValue * redAlertRatio;
+            }
 
             EnsureShaderAndMaterial();
             ConfigureBlackVisionEnvironment();
@@ -230,7 +260,7 @@ namespace EcholocationGame
 
                 _pulsePositions[i] = new Vector4(p.position.x, p.position.y, p.position.z, p.currentRadius);
                 _pulseParams[i] = new Vector4(p.maxRadius, p.ringWidth, alpha, p.interiorReveal);
-                _pulseColors[i] = new Vector4(p.color.r, p.color.g, p.color.b, 1f);
+                _pulseColors[i] = new Vector4(p.color.r, p.color.g, p.color.b, p.isPlayerEcho ? 1f : 0f);
             }
 
             if (count > 0)
@@ -249,7 +279,8 @@ namespace EcholocationGame
             float ringWidth = 0.24f,
             float interiorReveal = 0.95f,
             Color? pulseColor = null,
-            bool affectsIndicatorAndMonster = true)
+            bool affectsIndicatorAndMonster = true,
+            bool isPlayerEcho = true)
         {
             if (_activePulses.Count >= MaxPulses)
             {
@@ -270,7 +301,8 @@ namespace EcholocationGame
                 age = 0f,
                 duration = effectiveDuration,
                 interiorReveal = interiorReveal,
-                color = pulseColor ?? Color.white
+                color = pulseColor ?? Color.white,
+                isPlayerEcho = isPlayerEcho
             };
 
             _activePulses.Add(pulse);
@@ -284,32 +316,47 @@ namespace EcholocationGame
         private void RegisterSoundForIndicatorAndMonster(Vector3 soundOrigin, float soundRadius)
         {
             // Semakin besar echolocation yang diberikan, semakin tinggi kenaikan Indicator Bar
-            // Langkah kaki (radius ~5.5) -> naik ~11 poin
-            // Lempar barang tabrakan pertama / Lompat mendarat (radius ~18) -> naik ~45 poin
-            float normalizedSize = Mathf.Clamp01(soundRadius / 20f);
-            float indicatorGain = Mathf.Lerp(4f, 48f, Mathf.Pow(normalizedSize, 1.15f));
+            // Langkah berjalan (~9.2) -> ~11.4 poin (butuh jalan lama / lari untuk tembus Merah)
+            // Berlari (~14.5) -> ~24.2 poin (cepat masuk Bar Merah)
+            // Lompat mendarat / Lempar objek (~23.0 - 31.0) -> ~56 - 69 poin (langsung Bar Merah)
+            float normalizedSize = Mathf.Clamp01(soundRadius / 26.0f);
+            float indicatorGain = 4f + 65f * Mathf.Pow(normalizedSize, 1.85f);
 
             indicatorValue = Mathf.Clamp(indicatorValue + indicatorGain, 0f, maxIndicatorValue);
             LastSoundOrigin = soundOrigin;
             LastSoundRadius = soundRadius;
             LastSoundTime = Time.time;
 
-            if (indicatorValue >= monsterAttractThreshold)
+            // Monster HANYA mendengar ketika bar sudah masuk zona MERAH (>= redAlertRatio)
+            if (IndicatorNormalized >= redAlertRatio || indicatorValue >= monsterAttractThreshold)
             {
                 OnPlayerEcholocationEmitted?.Invoke(soundOrigin, soundRadius, IndicatorNormalized);
             }
         }
 
         /// <summary>
-        /// Langkah kaki biasa / sprint: echolocation lebih kecil dibanding lempar barang & lompat.
+        /// Langkah kaki pemain:
+        /// - Crouch: echo lebih kecil dari berjalan & TIDAK terdengar oleh monster (tidak menaikkan indicator).
+        /// - Walk: echo sedang & terdengar monster.
+        /// - Sprint (Lari): echo lebih besar dari berjalan (tetap lebih kecil dari lempar barang) & menarik perhatian monster lebih kuat.
         /// </summary>
-        public void EmitFootstepPulse(Vector3 footPosition, bool isSprinting = false)
+        public void EmitFootstepPulse(Vector3 footPosition, bool isSprinting = false, bool isCrouching = false)
         {
-            float radius = isSprinting ? sprintStepRadius : walkStepRadius;
-            float speed = isSprinting ? stepExpandSpeed * 1.15f : stepExpandSpeed;
+            if (isCrouching)
+            {
+                EmitPulse(footPosition, crouchStepRadius, crouchExpandSpeed, crouchDuration, crouchRingWidth, 0.65f, Color.white, false);
+                PlaySpatialSound(_footstepClip, footPosition, 0.08f, Random.Range(0.85f, 0.98f));
+                return;
+            }
 
-            EmitPulse(footPosition, radius, speed, stepDuration, stepRingWidth, 0.88f, Color.white, true);
-            PlaySpatialSound(_footstepClip, footPosition, isSprinting ? 0.45f : 0.25f, Random.Range(0.92f, 1.08f));
+            float radius = isSprinting ? sprintStepRadius : walkStepRadius;
+            float speed = isSprinting ? sprintExpandSpeed : stepExpandSpeed;
+            float duration = isSprinting ? sprintDuration : stepDuration;
+            float ringW = isSprinting ? sprintRingWidth : stepRingWidth;
+            float reveal = isSprinting ? 0.95f : 0.88f;
+
+            EmitPulse(footPosition, radius, speed, duration, ringW, reveal, Color.white, true);
+            PlaySpatialSound(_footstepClip, footPosition, isSprinting ? 0.50f : 0.25f, Random.Range(0.92f, 1.08f));
         }
 
         /// <summary>
@@ -347,15 +394,18 @@ namespace EcholocationGame
         }
 
         /// <summary>
-        /// Gelombang echolocation merah kecil dari langkah kaki Monster (tidak menaikkan indicator player).
+        /// Gelombang echolocation merah dari langkah kaki Monster (tidak menaikkan indicator player).
+        /// Tetap terlihat meskipun tubuh Monster tidak terlihat.
         /// </summary>
         public void EmitMonsterFootstepPulse(Vector3 monsterFootPos, bool isChasing)
         {
-            float radius = isChasing ? 7.5f : 4.8f;
-            float speed = isChasing ? 11f : 8f;
+            float radius = isChasing ? 12.0f : 8.5f;
+            float speed = isChasing ? 14.0f : 10.5f;
+            float duration = isChasing ? 1.95f : 1.65f;
+            float ringW = isChasing ? 0.26f : 0.21f;
             Color monsterRed = new Color(1f, 0.14f, 0.14f, 1f);
 
-            EmitPulse(monsterFootPos, radius, speed, 1.4f, 0.18f, 0.9f, monsterRed, false);
+            EmitPulse(monsterFootPos, radius, speed, duration, ringW, 0.92f, monsterRed, false, false);
             PlaySpatialSound(_monsterStepClip, monsterFootPos, isChasing ? 0.55f : 0.35f, Random.Range(0.7f, 0.85f));
         }
 

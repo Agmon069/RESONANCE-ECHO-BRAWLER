@@ -77,6 +77,24 @@ namespace EcholocationGame
 
             // 4. Ensure 1 Red-Outlined Enemy exists
             EnsureEnemySetup();
+
+            // 5. Ensure Pause Menu exists in Gameplay Scene
+            EnsurePauseMenuSetup();
+
+            // 6. Ensure Arena Pickups (Barang Lempar, Kunci Kuning) & Pintu Hijau exist
+            EnsurePickupsAndGoalSetup();
+        }
+
+        public void EnsurePauseMenuSetup()
+        {
+            ResonanceEchoMenuUI pauseMenu = FindFirstObjectByType<ResonanceEchoMenuUI>();
+            if (pauseMenu == null)
+            {
+                pauseMenu = gameObject.AddComponent<ResonanceEchoMenuUI>();
+            }
+            pauseMenu.menuMode = ResonanceEchoMenuUI.MenuMode.PauseMenu;
+            pauseMenu.mainMenuSceneName = "MainMenu";
+            pauseMenu.gameplaySceneName = "SampleScene";
         }
 
         public void EnsureEnemySetup()
@@ -92,7 +110,7 @@ namespace EcholocationGame
             if (enemyObj == null)
             {
                 enemyObj = new GameObject("EcholocationEnemy_Red");
-                enemyObj.transform.position = new Vector3(0f, 1.12f, 6.5f);
+                enemyObj.transform.position = new Vector3(0f, 1.00f, 6.5f);
                 enemyObj.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
             }
 
@@ -132,7 +150,7 @@ namespace EcholocationGame
             if (playerObj == null)
             {
                 playerObj = new GameObject("EcholocationPlayer");
-                playerObj.transform.position = new Vector3(0f, 1.05f, -7.5f);
+                playerObj.transform.position = new Vector3(0f, 0.90f, -7.5f);
                 playerObj.transform.rotation = Quaternion.identity;
             }
 
@@ -354,6 +372,76 @@ namespace EcholocationGame
                 new Vector3(1.6f, 1.8f, 1.6f),
                 Quaternion.identity,
                 roundGroup);
+
+            // =========================================================================
+            // 5. BARANG ARENA, KUNCI KUNING, & PINTU HIJAU
+            // =========================================================================
+            EnsurePickupsAndGoalSetup();
+        }
+
+        public void EnsurePickupsAndGoalSetup()
+        {
+            if (mapRoot == null)
+            {
+                GameObject existing = GameObject.Find("EcholocationMap_Root");
+                if (existing != null) mapRoot = existing.transform;
+            }
+            if (mapRoot == null) return;
+
+            Transform goalGroup = mapRoot.Find("05_Arena_Pickups_And_Goal");
+            if (goalGroup != null) return;
+
+            goalGroup = new GameObject("05_Arena_Pickups_And_Goal").transform;
+            goalGroup.SetParent(mapRoot, false);
+
+            // Beberapa barang kecil yang bisa diambil di arena bermain (diletakkan rata di atas tanah/platform)
+            CreateArenaThrowablePickup("Pickup_Balok_Depan", EchoItemType.BalokKecil, new Vector3(1.35f, 0.12f, -4.6f), goalGroup);
+            CreateArenaThrowablePickup("Pickup_Bola_TengahKiri", EchoItemType.BolaKecil, new Vector3(-3.6f, 0.12f, 1.6f), goalGroup);
+            CreateArenaThrowablePickup("Pickup_Segitiga_TengahKanan", EchoItemType.SegitigaKecil, new Vector3(4.2f, 0.138f, 2.8f), goalGroup);
+            CreateArenaThrowablePickup("Pickup_Balok_KoridorBarat", EchoItemType.BalokKecil, new Vector3(-11.2f, 0.12f, 8.2f), goalGroup);
+            CreateArenaThrowablePickup("Pickup_Bola_KoridorTimur", EchoItemType.BolaKecil, new Vector3(11.6f, 0.12f, 10.6f), goalGroup);
+            CreateArenaThrowablePickup("Pickup_Segitiga_Utara", EchoItemType.SegitigaKecil, new Vector3(-4.5f, 0.138f, 19.2f), goalGroup);
+            CreateArenaThrowablePickup("Pickup_Bola_AtasPlatform", EchoItemType.BolaKecil, new Vector3(-1.8f, 1.72f, 18.5f), goalGroup);
+
+            // Kunci Kuning (di zona barat-utara di balik dinding koridor)
+            GameObject keyObj = EcholocationMeshBuilder.CreateYellowKeyVisual("Kunci_Kuning", new Vector3(-13.2f, 0.72f, 19.5f), goalGroup, true);
+            EchoPickupItem keyPickup = keyObj.AddComponent<EchoPickupItem>();
+            keyPickup.itemType = EchoItemType.Kunci;
+            keyPickup.isThrownObject = false;
+            keyPickup.floatAndRotate = true;
+
+            // Pintu Hijau sebagai tujuan bermain di Dinding Utara
+            EcholocationMeshBuilder.CreateGreenExitDoor("Pintu_Hijau_Tujuan", new Vector3(0f, 1.55f, 27.65f), Quaternion.identity, goalGroup);
+        }
+
+        private static GameObject CreateArenaThrowablePickup(string name, EchoItemType shapeType, Vector3 pos, Transform parent)
+        {
+            Vector3 scale = Vector3.one * 0.24f;
+            GameObject go;
+            switch (shapeType)
+            {
+                case EchoItemType.BolaKecil:
+                    go = EcholocationMeshBuilder.CreateSphere(name, pos, scale, parent, 0f);
+                    break;
+                case EchoItemType.SegitigaKecil:
+                    go = EcholocationMeshBuilder.CreatePyramid(name, pos, scale * 1.15f, Quaternion.identity, parent, true, 0f);
+                    break;
+                default:
+                    go = EcholocationMeshBuilder.CreateBox(name, pos, scale, Quaternion.identity, parent, 0f);
+                    break;
+            }
+
+            Collider col = go.GetComponent<Collider>();
+            if (col != null)
+            {
+                col.isTrigger = true;
+            }
+
+            EchoPickupItem pickup = go.AddComponent<EchoPickupItem>();
+            pickup.itemType = shapeType;
+            pickup.isThrownObject = false;
+            pickup.floatAndRotate = false;
+            return go;
         }
     }
 }

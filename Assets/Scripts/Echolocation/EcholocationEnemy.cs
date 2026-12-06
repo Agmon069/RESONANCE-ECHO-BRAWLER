@@ -24,10 +24,12 @@ namespace EcholocationGame
         public float rotationSpeed = 7.0f;
         public float gravity = -19.6f;
 
-        [Header("Outliner Merah Settings")]
+        [Header("Visibility & Outliner Merah Settings")]
+        [Tooltip("Jika true, tubuh Monster hanya terlihat saat terkena gelombang echolocation dari player/lemparan")]
+        public bool visibleOnlyWhenScannedByPlayer = true;
         public Color redOutlineColor = new Color(1.0f, 0.12f, 0.12f, 1.0f);
-        [Range(0.1f, 1f)]
-        public float baseRedOutlineVisibility = 0.55f;
+        [Range(0f, 1f)]
+        public float baseRedOutlineVisibility = 0.0f;
 
         [Header("Patrol Waypoints")]
         public Vector3[] patrolPoints = new Vector3[]
@@ -53,6 +55,7 @@ namespace EcholocationGame
         private Transform _leftArmPart;
         private Transform _rightArmPart;
         private readonly List<EcholocationSurface> _enemySurfaces = new List<EcholocationSurface>();
+        private readonly List<Renderer> _enemyRenderers = new List<Renderer>();
 
         // Player catch event
         public static float LastCatchTime { get; private set; } = -100f;
@@ -78,6 +81,9 @@ namespace EcholocationGame
             {
                 EcholocationManager.Instance.OnPlayerEcholocationEmitted -= HandleEcholocationDetected;
                 EcholocationManager.Instance.OnPlayerEcholocationEmitted += HandleEcholocationDetected;
+
+                Vector3 footPos = new Vector3(transform.position.x, transform.position.y - (_controller.height * 0.5f) + 0.06f, transform.position.z);
+                EcholocationManager.Instance.EmitMonsterFootstepPulse(footPos, false);
             }
         }
 
@@ -103,9 +109,18 @@ namespace EcholocationGame
         private void Update()
         {
             if (!Application.isPlaying) return;
+            if (EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached) return;
 
             float dt = Time.deltaTime;
             float indicator01 = EcholocationManager.Instance != null ? EcholocationManager.Instance.IndicatorNormalized : 0f;
+            float whiteCalmRatio = EcholocationManager.Instance != null ? EcholocationManager.Instance.whiteCalmRatio : 0.15f;
+
+            // Ketika Indicator Bar sudah kembali menjadi PUTIH (< whiteCalmRatio), Monster langsung berhenti mengejar & kembali patroli
+            if (indicator01 < whiteCalmRatio && currentState != EnemyState.Patrol)
+            {
+                currentState = EnemyState.Patrol;
+                _searchTimer = 0f;
+            }
 
             // Update state machine berdasarkan lokasi echolocation & level Indicator Bar
             Vector3 desiredTarget = transform.position;
@@ -133,7 +148,7 @@ namespace EcholocationGame
                 // Tengok kanan-kiri mencari sumber suara di titik echolocation terakhir
                 transform.Rotate(Vector3.up * (Mathf.Sin(Time.time * 3.5f) * 65f * dt));
 
-                if (_searchTimer <= 0f && indicator01 < 0.15f)
+                if (_searchTimer <= 0f)
                 {
                     currentState = EnemyState.Patrol;
                 }
@@ -200,7 +215,7 @@ namespace EcholocationGame
             if (_controller.isGrounded && stepDist > 0.001f)
             {
                 _stepDistanceAccum += stepDist;
-                float stepInterval = currentState == EnemyState.ApproachingEcholocation ? 2.1f : 2.6f;
+                float stepInterval = currentState == EnemyState.ApproachingEcholocation ? 1.45f : 1.9f;
                 if (_stepDistanceAccum >= stepInterval)
                 {
                     _stepDistanceAccum -= stepInterval;
@@ -264,24 +279,29 @@ namespace EcholocationGame
                 _headPart.localRotation = Quaternion.Euler(0f, headTilt, 0f);
             }
 
-            // Outliner merah selalu terlihat samar & menyala makin terang saat mengejar sumber echolocation
-            float pulse = 0.5f + 0.5f * Mathf.Sin(Time.time * (currentState == EnemyState.ApproachingEcholocation ? 8f : 3f));
-            float visibility = currentState == EnemyState.ApproachingEcholocation
-                ? Mathf.Lerp(0.75f, 1.0f, pulse)
-                : Mathf.Lerp(baseRedOutlineVisibility * 0.8f, baseRedOutlineVisibility * 1.15f, pulse);
+            // Monster aktif namun tidak terlihat dalam gelap; hanya menyala merah jika terkena gelombang echo dari kita
+            for (int i = 0; i < _enemyRenderers.Count; i++)
+            {
+                if (_enemyRenderers[i] != null && !_enemyRenderers[i].enabled)
+                {
+                    _enemyRenderers[i].enabled = true;
+                }
+            }
 
             foreach (EcholocationSurface surf in _enemySurfaces)
             {
                 if (surf == null) continue;
                 surf.edgeColor = redOutlineColor;
-                surf.alwaysVisibleEdge = visibility;
-                surf.edgeWidth = currentState == EnemyState.ApproachingEcholocation ? 2.1f : 1.8f;
+                surf.alwaysVisibleEdge = visibleOnlyWhenScannedByPlayer ? 0f : baseRedOutlineVisibility;
+                surf.receiveMonsterEcho = !visibleOnlyWhenScannedByPlayer;
+                surf.edgeWidth = currentState == EnemyState.ApproachingEcholocation ? 2.4f : 2.0f;
                 surf.ApplySetup();
             }
         }
 
         private void CheckPlayerCatch()
         {
+            if (EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached) return;
             EcholocationPlayerController player = FindFirstObjectByType<EcholocationPlayerController>();
             if (player == null) return;
 
@@ -290,12 +310,13 @@ namespace EcholocationGame
             {
                 LastCatchTime = Time.time;
 
-                // Reset posisi player & monster agar bisa lanjut bermain
+                // Reset posisi player & monster agar bisa lanjut bermain (langsung di permukaan lantai agar tidak jatuh)
                 CharacterController playerCC = player.GetComponent<CharacterController>();
                 if (playerCC != null) playerCC.enabled = false;
-                player.transform.position = new Vector3(0f, 1.05f, -7.5f);
+                player.transform.position = new Vector3(0f, 0.90f, -7.5f);
                 player.transform.rotation = Quaternion.identity;
                 if (playerCC != null) playerCC.enabled = true;
+                player.ResetGroundingState();
 
                 _controller.enabled = false;
                 transform.position = _spawnPosition;
@@ -319,6 +340,7 @@ namespace EcholocationGame
                 else DestroyImmediate(existing.gameObject);
             }
             _enemySurfaces.Clear();
+            _enemyRenderers.Clear();
 
             GameObject root = new GameObject("MonsterVisual_Root");
             root.transform.SetParent(transform, false);
@@ -455,10 +477,18 @@ namespace EcholocationGame
             if (surf != null)
             {
                 surf.edgeColor = redOutlineColor;
-                surf.alwaysVisibleEdge = baseRedOutlineVisibility;
-                surf.edgeWidth = 1.9f;
+                surf.alwaysVisibleEdge = 0f;
+                surf.receiveMonsterEcho = !visibleOnlyWhenScannedByPlayer;
+                surf.edgeWidth = 2.0f;
                 surf.ApplySetup();
                 _enemySurfaces.Add(surf);
+            }
+
+            Renderer rend = go.GetComponent<Renderer>();
+            if (rend != null)
+            {
+                rend.enabled = true;
+                _enemyRenderers.Add(rend);
             }
         }
     }

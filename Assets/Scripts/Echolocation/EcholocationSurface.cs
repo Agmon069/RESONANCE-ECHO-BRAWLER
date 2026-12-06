@@ -25,6 +25,9 @@ namespace EcholocationGame
 
         public Color edgeColor = Color.white;
 
+        [Tooltip("Jika false, permukaan hanya menyala oleh echo player/lemparan (dipakai untuk Monster agar tidak menyala oleh langkahnya sendiri)")]
+        public bool receiveMonsterEcho = true;
+
         private Renderer _renderer;
         private MaterialPropertyBlock _propBlock;
 
@@ -33,6 +36,7 @@ namespace EcholocationGame
         private static readonly int EdgeWidthId = Shader.PropertyToID("_EdgeWidth");
         private static readonly int EdgeColorId = Shader.PropertyToID("_EdgeColor");
         private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+        private static readonly int ReceiveMonsterEchoId = Shader.PropertyToID("_ReceiveMonsterEcho");
 
         private void Awake()
         {
@@ -97,6 +101,7 @@ namespace EcholocationGame
             _propBlock.SetFloat(EdgeWidthId, edgeWidth);
             _propBlock.SetColor(EdgeColorId, edgeColor);
             _propBlock.SetColor(BaseColorId, Color.black);
+            _propBlock.SetFloat(ReceiveMonsterEchoId, receiveMonsterEcho ? 1f : 0f);
             _renderer.SetPropertyBlock(_propBlock);
         }
 

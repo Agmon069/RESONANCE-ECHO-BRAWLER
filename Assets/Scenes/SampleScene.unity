@@ -3314,6 +3314,7 @@ GameObject:
   - component: {fileID: 1087271258}
   - component: {fileID: 1087271257}
   - component: {fileID: 1087271256}
+  - component: {fileID: 1087271259}
   m_Layer: 0
   m_Name: EcholocationSystem
   m_TagString: Untagged
@@ -3321,6 +3322,21 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
+--- !u!114 &1087271259
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1087271255}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: b8e4d02e53c94f7b8d26e93f58a12b4c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::EcholocationGame.ResonanceEchoMenuUI
+  menuMode: 1
+  mainMenuSceneName: MainMenu
+  gameplaySceneName: SampleScene
 --- !u!114 &1087271256
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -3349,24 +3365,33 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::EcholocationGame.EcholocationManager
   echolocationShader: {fileID: 4800000, guid: a39b3fd18aad3c54a9a9fee9aac5061b, type: 3}
   sharedEchoMaterial: {fileID: 268083450}
-  walkStepRadius: 13
-  sprintStepRadius: 20
-  stepExpandSpeed: 14
-  stepDuration: 2.8
-  stepRingWidth: 0.24
-  jumpLandBaseRadius: 16.5
-  jumpLandMaxRadius: 21
-  jumpExpandSpeed: 15.5
-  jumpDuration: 2.8
-  throwFirstImpactRadius: 17.5
-  throwMaxImpactRadius: 22
-  throwExpandSpeed: 16
+  crouchStepRadius: 5.2
+  crouchExpandSpeed: 9
+  crouchDuration: 1.45
+  crouchRingWidth: 0.14
+  walkStepRadius: 9.2
+  sprintStepRadius: 14.5
+  stepExpandSpeed: 13
+  sprintExpandSpeed: 16.5
+  stepDuration: 2.05
+  sprintDuration: 2.45
+  stepRingWidth: 0.2
+  sprintRingWidth: 0.25
+  jumpLandBaseRadius: 23
+  jumpLandMaxRadius: 29
+  jumpExpandSpeed: 19
+  jumpDuration: 3.2
+  throwFirstImpactRadius: 24.5
+  throwMaxImpactRadius: 31
+  throwExpandSpeed: 19.5
   throwDuration: 3.4
   throwRingWidth: 0.26
   indicatorValue: 0
   maxIndicatorValue: 100
-  indicatorDecayPerSecond: 13
-  monsterAttractThreshold: 12
+  indicatorDecayPerSecond: 18
+  whiteCalmRatio: 0.15
+  redAlertRatio: 0.55
+  monsterAttractThreshold: 55
 --- !u!4 &1087271258
 Transform:
   m_ObjectHideFlags: 0
@@ -4968,15 +4993,26 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: b1bf40b7c957029458332d52d56b5a0a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::EcholocationGame.EcholocationPlayerController
+  rightJoystick: {fileID: 0}
+  crouchSpeed: 2.4
   walkSpeed: 4.5
-  sprintSpeed: 7.5
-  jumpHeight: 1.35
+  sprintSpeed: 7.8
+  jumpHeight: 1.45
   gravity: -19.6
+  standingHeight: 1.8
+  crouchHeight: 1.05
+  standingCameraY: 0.72
+  crouchCameraY: 0
+  crouchTransitionSpeed: 10
   playerCamera: {fileID: 330585546}
   mouseSensitivity: 0.16
+  gamepadLookSensitivity: 130
+  gamepadDeadzone: 0.15
+  invertGamepadY: 0
   maxLookPitch: 85
-  walkStepDistance: 1.7
-  sprintStepDistance: 2.15
+  crouchStepDistance: 1.45
+  walkStepDistance: 1.75
+  sprintStepDistance: 2
   currentThrowShape: 0
   thrownObjectScale: 0.24
   minThrowForce: 12
@@ -5017,7 +5053,7 @@ Transform:
   m_GameObject: {fileID: 1643653743}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: 0, y: 1.05, z: -7.5}
+  m_LocalPosition: {x: 0, y: 0.9, z: -7.5}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
@@ -5323,8 +5359,9 @@ MonoBehaviour:
   maxChaseSpeed: 5
   rotationSpeed: 7
   gravity: -19.6
+  visibleOnlyWhenScannedByPlayer: 1
   redOutlineColor: {r: 1, g: 0.12, b: 0.12, a: 1}
-  baseRedOutlineVisibility: 0.55
+  baseRedOutlineVisibility: 0
   patrolPoints:
   - {x: -8, y: 1.1, z: 8}
   - {x: 8, y: 1.1, z: 8}
@@ -5365,7 +5402,7 @@ Transform:
   m_GameObject: {fileID: 1774573654}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 1, z: 0, w: -0.00000004371139}
-  m_LocalPosition: {x: 0, y: 1.12, z: 6.5}
+  m_LocalPosition: {x: 0, y: 1, z: 6.5}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:

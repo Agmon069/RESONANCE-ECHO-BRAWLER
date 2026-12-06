@@ -7,6 +7,7 @@ Shader "Custom/Echolocation"
         _EdgeWidth ("Edge Thickness (Pixels)", Range(0.5, 5.0)) = 1.65
         _ShapeMode ("Shape Mode (0=Box/Plane, 1=Tri/Ramp, 2=Sphere, 3=Cylinder)", Float) = 0
         _AlwaysVisibleEdge ("Always Visible Edge", Range(0.0, 1.0)) = 0.0
+        _ReceiveMonsterEcho ("Receive Monster Echo (1=Yes, 0=Player Echo Only)", Float) = 1.0
     }
 
     SubShader
@@ -43,6 +44,7 @@ Shader "Custom/Echolocation"
                 float _EdgeWidth;
                 float _ShapeMode;
                 float _AlwaysVisibleEdge;
+                float _ReceiveMonsterEcho;
             CBUFFER_END
 
             // Global echolocation pulse arrays updated by EcholocationManager
@@ -178,6 +180,9 @@ Shader "Custom/Echolocation"
                     float ringWidth = _PulseParams[i].y;
                     float alpha = _PulseParams[i].z;
                     float interiorReveal = _PulseParams[i].w;
+                    float isPlayerEcho = _PulseColors[i].a;
+                    if (_ReceiveMonsterEcho < 0.5 && isPlayerEcho < 0.5) continue;
+
                     float3 pulseCol = _PulseColors[i].rgb * _EdgeColor.rgb;
 
                     float d = distance(IN.positionWS, pulseOrigin);

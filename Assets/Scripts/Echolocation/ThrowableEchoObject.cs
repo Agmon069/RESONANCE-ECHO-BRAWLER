@@ -26,10 +26,10 @@ namespace EcholocationGame
             _surface = GetComponent<EcholocationSurface>();
             _spawnTime = Time.time;
 
-            // Saat masih melayang sebelum menabrak, garis tepi objek itu sendiri tipis/redup
+            // Barang lempar tidak terlihat dalam gelap kecuali terkena echo
             if (_surface != null)
             {
-                _surface.alwaysVisibleEdge = 0.25f;
+                _surface.alwaysVisibleEdge = 0f;
                 _surface.ApplySetup();
             }
 
@@ -44,14 +44,27 @@ namespace EcholocationGame
             }
         }
 
+        public void ConfigureAsThrownPickup(EchoItemType type)
+        {
+            EchoPickupItem pickup = GetComponent<EchoPickupItem>();
+            if (pickup == null)
+            {
+                pickup = gameObject.AddComponent<EchoPickupItem>();
+            }
+            pickup.itemType = type;
+            pickup.isThrownObject = true;
+            pickup.floatAndRotate = false;
+            pickup.pickupReadyDelay = 0.45f;
+        }
+
         private void Update()
         {
             if (_rb == null || _surface == null) return;
 
-            // Setelah berhenti memantul, outline objek menyatu dengan gelap kecuali terkena scan echolocation
-            if (_bounceCount > 0 && _rb.linearVelocity.magnitude < 0.4f && _surface.alwaysVisibleEdge > 0f)
+            // Pastikan barang yang dilempar tetap hanya terlihat ketika terkena gelombang echo
+            if (_surface.alwaysVisibleEdge > 0f)
             {
-                _surface.alwaysVisibleEdge = Mathf.MoveTowards(_surface.alwaysVisibleEdge, 0f, Time.deltaTime * 1.2f);
+                _surface.alwaysVisibleEdge = 0f;
                 _surface.ApplySetup();
             }
         }

@@ -349,6 +349,7 @@ namespace EcholocationGame
 #if ENABLE_INPUT_SYSTEM
         public void OnMove(InputAction.CallbackContext context)
         {
+            if (context.control?.device is Keyboard) return;
             _actionMoveInput = context.canceled ? Vector2.zero : context.ReadValue<Vector2>();
         }
 
@@ -366,6 +367,7 @@ namespace EcholocationGame
 
         public void OnAttack(InputAction.CallbackContext context)
         {
+            if (context.control?.device is Keyboard || context.control?.device is Gamepad || context.control?.device is Joystick) return;
             if (context.started)
             {
                 _actionThrowPressedThisFrame = true;
@@ -385,6 +387,7 @@ namespace EcholocationGame
 
         public void OnInteract(InputAction.CallbackContext context)
         {
+            if (context.control?.device is Keyboard || context.control?.device is Gamepad || context.control?.device is Joystick) return;
             if (context.performed)
             {
                 _actionInteractQueued = true;
@@ -393,6 +396,7 @@ namespace EcholocationGame
 
         public void OnCrouch(InputAction.CallbackContext context)
         {
+            if (context.control?.device is Keyboard || context.control?.device is Gamepad || context.control?.device is Joystick) return;
             if (context.performed)
             {
                 _actionCrouchToggleQueued = true;
@@ -401,6 +405,7 @@ namespace EcholocationGame
 
         public void OnJump(InputAction.CallbackContext context)
         {
+            if (context.control?.device is Keyboard || context.control?.device is Gamepad || context.control?.device is Joystick) return;
             if (context.started || context.performed)
             {
                 _actionJumpQueued = true;
@@ -427,6 +432,7 @@ namespace EcholocationGame
 
         public void OnSprint(InputAction.CallbackContext context)
         {
+            if (context.control?.device is Keyboard || context.control?.device is Gamepad || context.control?.device is Joystick) return;
             _actionSprintHeld = !context.canceled && context.ReadValueAsButton();
         }
 
@@ -454,13 +460,16 @@ namespace EcholocationGame
 
         private void CycleThrowableShape(int direction)
         {
-            int next = (_selectedQuickSlot + (direction > 0 ? 1 : 3)) % 4;
+            int slotCount = ResonanceEchoSettings.LevelRequiresKey ? 4 : 3;
+            int step = direction > 0 ? 1 : (slotCount - 1);
+            int next = (_selectedQuickSlot + step) % slotCount;
             SelectQuickSlot(next);
         }
 
         private void SelectQuickSlot(int slotIndex)
         {
-            slotIndex = Mathf.Clamp(slotIndex, 0, 3);
+            int maxSlot = ResonanceEchoSettings.LevelRequiresKey ? 3 : 2;
+            slotIndex = Mathf.Clamp(slotIndex, 0, maxSlot);
             if (_selectedQuickSlot == slotIndex) return;
             _previousQuickSlot = _selectedQuickSlot;
             _selectedQuickSlot = slotIndex;
@@ -481,7 +490,7 @@ namespace EcholocationGame
                 if (kb.digit1Key.wasPressedThisFrame) SelectQuickSlot(0);
                 if (kb.digit2Key.wasPressedThisFrame) SelectQuickSlot(1);
                 if (kb.digit3Key.wasPressedThisFrame) SelectQuickSlot(2);
-                if (kb.digit4Key.wasPressedThisFrame) SelectQuickSlot(3);
+                if (kb.digit4Key.wasPressedThisFrame && ResonanceEchoSettings.LevelRequiresKey) SelectQuickSlot(3);
             }
 
             var mouse = Mouse.current;
@@ -597,28 +606,36 @@ namespace EcholocationGame
                 _velocity.y = -2f;
             }
 
-            // Ambil input gerak dari InputSystem_Actions (OnMove: Gamepad Left Stick, Twin USB Stick, atau WASD)
+            // Ambil input gerak & aksi dari ResonanceEchoInputBindings (mendukung rebind Keyboard & Controller)
             Vector2 moveInput = _actionMoveInput;
             bool sprintInput = _actionSprintHeld;
             bool jumpPressed = _actionJumpQueued;
             bool crouchTogglePressed = _actionCrouchToggleQueued;
 
 #if ENABLE_INPUT_SYSTEM
-            // Fallback langsung ke Keyboard, Gamepad, dan Joystick jika ada kontroler tambahan
+            Vector2 reboundKbMove = Vector2.zero;
+            if (ResonanceEchoInputBindings.IsActionPressed(EchoBindAction.MoveForward)) reboundKbMove.y += 1f;
+            if (ResonanceEchoInputBindings.IsActionPressed(EchoBindAction.MoveBackward)) reboundKbMove.y -= 1f;
+            if (ResonanceEchoInputBindings.IsActionPressed(EchoBindAction.MoveRight)) reboundKbMove.x += 1f;
+            if (ResonanceEchoInputBindings.IsActionPressed(EchoBindAction.MoveLeft)) reboundKbMove.x -= 1f;
+
             var kb = Keyboard.current;
             if (kb != null)
             {
-                Vector2 kbMove = Vector2.zero;
-                if (kb.wKey.isPressed || kb.upArrowKey.isPressed) kbMove.y += 1f;
-                if (kb.sKey.isPressed || kb.downArrowKey.isPressed) kbMove.y -= 1f;
-                if (kb.dKey.isPressed || kb.rightArrowKey.isPressed) kbMove.x += 1f;
-                if (kb.aKey.isPressed || kb.leftArrowKey.isPressed) kbMove.x -= 1f;
-                if (kbMove.sqrMagnitude > moveInput.sqrMagnitude) moveInput = kbMove;
-
-                sprintInput |= kb.leftShiftKey.isPressed;
-                jumpPressed |= kb.spaceKey.wasPressedThisFrame;
-                crouchTogglePressed |= kb.cKey.wasPressedThisFrame || kb.leftCtrlKey.wasPressedThisFrame;
+                if (kb.upArrowKey.isPressed) reboundKbMove.y += 1f;
+                if (kb.downArrowKey.isPressed) reboundKbMove.y -= 1f;
+                if (kb.rightArrowKey.isPressed) reboundKbMove.x += 1f;
+                if (kb.leftArrowKey.isPressed) reboundKbMove.x -= 1f;
+                if (string.Equals(ResonanceEchoInputBindings.GetKeyboardBinding(EchoBindAction.Crouch), "c", System.StringComparison.OrdinalIgnoreCase))
+                {
+                    crouchTogglePressed |= kb.leftCtrlKey.wasPressedThisFrame;
+                }
             }
+            if (reboundKbMove.sqrMagnitude > moveInput.sqrMagnitude) moveInput = reboundKbMove;
+
+            sprintInput |= ResonanceEchoInputBindings.IsActionPressed(EchoBindAction.Sprint);
+            jumpPressed |= ResonanceEchoInputBindings.WasActionPressedThisFrame(EchoBindAction.Jump);
+            crouchTogglePressed |= ResonanceEchoInputBindings.WasActionPressedThisFrame(EchoBindAction.Crouch);
 
             var gp = Gamepad.current;
             if (gp != null)
@@ -628,9 +645,6 @@ namespace EcholocationGame
                 {
                     moveInput = gpMove;
                 }
-                sprintInput |= gp.leftStickButton.isPressed || gp.leftTrigger.isPressed;
-                jumpPressed |= gp.buttonSouth.wasPressedThisFrame;
-                crouchTogglePressed |= gp.buttonEast.wasPressedThisFrame;
             }
 
             var js = Joystick.current;
@@ -641,9 +655,6 @@ namespace EcholocationGame
                 {
                     moveInput = jsMove;
                 }
-                sprintInput |= IsJoystickButtonPressed(js, "button6") || IsJoystickButtonPressed(js, "button5");
-                jumpPressed |= WasJoystickButtonPressedThisFrame(js, "button2");
-                crouchTogglePressed |= WasJoystickButtonPressedThisFrame(js, "button7");
             }
 #endif
 
@@ -928,10 +939,6 @@ namespace EcholocationGame
 
 #if ENABLE_INPUT_SYSTEM
             var mouse = Mouse.current;
-            var kb = Keyboard.current;
-            var gp = Gamepad.current;
-            var js = Joystick.current;
-
             if (mouse != null)
             {
                 if (Cursor.lockState != CursorLockMode.Locked && mouse.leftButton.wasPressedThisFrame)
@@ -946,48 +953,11 @@ namespace EcholocationGame
                 manualPingDown |= mouse.rightButton.wasPressedThisFrame;
             }
 
-            if (kb != null)
-            {
-                throwDown |= kb.fKey.wasPressedThisFrame;
-                throwHeld |= kb.fKey.isPressed;
-                throwUp |= kb.fKey.wasReleasedThisFrame;
-                interactDown |= kb.eKey.wasPressedThisFrame;
-                manualPingDown |= kb.qKey.wasPressedThisFrame;
-            }
-
-            if (gp != null)
-            {
-                bool gpAttackDown = gp.buttonWest.wasPressedThisFrame || gp.rightTrigger.wasPressedThisFrame;
-                bool gpAttackHeld = gp.buttonWest.isPressed || gp.rightTrigger.isPressed;
-                bool gpAttackUp = gp.buttonWest.wasReleasedThisFrame || gp.rightTrigger.wasReleasedThisFrame;
-
-                throwDown |= gpAttackDown;
-                throwHeld |= gpAttackHeld;
-                throwUp |= gpAttackUp;
-                interactDown |= gp.buttonNorth.wasPressedThisFrame;
-                manualPingDown |= gp.rightStickButton.wasPressedThisFrame;
-            }
-
-            if (js != null)
-            {
-                bool jsAttackDown = js.trigger.wasPressedThisFrame
-                    || WasJoystickButtonPressedThisFrame(js, "button3")
-                    || WasJoystickButtonPressedThisFrame(js, "button4")
-                    || WasJoystickButtonPressedThisFrame(js, "button8");
-                bool jsAttackHeld = js.trigger.isPressed
-                    || IsJoystickButtonPressed(js, "button3")
-                    || IsJoystickButtonPressed(js, "button4")
-                    || IsJoystickButtonPressed(js, "button8");
-                bool jsAttackUp = js.trigger.wasReleasedThisFrame
-                    || WasJoystickButtonReleasedThisFrame(js, "button3")
-                    || WasJoystickButtonReleasedThisFrame(js, "button4")
-                    || WasJoystickButtonReleasedThisFrame(js, "button8");
-
-                throwDown |= jsAttackDown;
-                throwHeld |= jsAttackHeld;
-                throwUp |= jsAttackUp;
-                interactDown |= WasJoystickButtonPressedThisFrame(js, "button1");
-            }
+            throwDown |= ResonanceEchoInputBindings.WasActionPressedThisFrame(EchoBindAction.Throw);
+            throwHeld |= ResonanceEchoInputBindings.IsActionPressed(EchoBindAction.Throw);
+            throwUp |= ResonanceEchoInputBindings.WasActionReleasedThisFrame(EchoBindAction.Throw);
+            interactDown |= ResonanceEchoInputBindings.WasActionPressedThisFrame(EchoBindAction.Interact);
+            manualPingDown |= ResonanceEchoInputBindings.WasActionPressedThisFrame(EchoBindAction.Clap);
 #endif
 
             // Ambil barang / Kunci Kuning / Buka Pintu Hijau
@@ -1072,7 +1042,10 @@ namespace EcholocationGame
 
             if (manualPingDown && EcholocationManager.Instance != null)
             {
-                EcholocationManager.Instance.EmitFootstepPulse(GetFootPosition(), true);
+                Vector3 clapPos = playerCamera != null
+                    ? playerCamera.position + playerCamera.forward * 0.35f - Vector3.up * 0.15f
+                    : transform.position + Vector3.up * 1.15f;
+                EcholocationManager.Instance.EmitClapPingPulse(clapPos);
             }
         }
 
@@ -1740,8 +1713,11 @@ namespace EcholocationGame
             GUI.color = new Color(0f, 0f, 0f, 0.85f);
             GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
 
-            float w = 520f;
-            float h = 250f;
+            int curLevel = ResonanceEchoSettings.CurrentLevel;
+            bool hasNextLevel = curLevel < ResonanceEchoSettings.MaxLevel;
+
+            float w = 560f;
+            float h = 260f;
             float x = (Screen.width - w) * 0.5f;
             float y = (Screen.height - h) * 0.5f;
 
@@ -1768,20 +1744,57 @@ namespace EcholocationGame
                 normal = { textColor = new Color(0.9f, 0.9f, 0.9f, 1f) }
             };
 
+            string titleText = hasNextLevel ? $"LEVEL {curLevel} SELESAI!" : "SELAMAT! SEMUA LEVEL SELESAI!";
+            string subText = curLevel switch
+            {
+                1 => "Kamu berhasil menemukan dan membuka Pintu Hijau menggunakan echolocation.",
+                2 => "Kamu berhasil menghindari Monster dan membuka Pintu Hijau!",
+                _ => "Kamu berhasil menemukan Kunci Kuning dan membuka Pintu Hijau!"
+            };
+
             GUI.color = Color.white;
-            GUI.Label(new Rect(x, y + 28f, w, 40f), "SELAMAT! BERHASIL KABUR!", titleStyle);
-            GUI.Label(new Rect(x, y + 74f, w, 30f), "Kamu berhasil menemukan Kunci Kuning dan membuka Pintu Hijau.", subStyle);
+            GUI.Label(new Rect(x, y + 28f, w, 40f), titleText, titleStyle);
+            GUI.Label(new Rect(x + 16f, y + 74f, w - 32f, 34f), subText, subStyle);
 
-            if (GUI.Button(new Rect(x + 48f, y + 150f, 195f, 48f), "MAIN LAGI"))
+            if (hasNextLevel)
             {
-                Time.timeScale = 1f;
-                SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+                float btnW = 158f;
+                float gap = 16f;
+                float startX = x + (w - (btnW * 3f + gap * 2f)) * 0.5f;
+
+                if (GUI.Button(new Rect(startX, y + 154f, btnW, 48f), $"LEVEL {curLevel + 1}"))
+                {
+                    ResonanceEchoSettings.CurrentLevel = curLevel + 1;
+                    ResonanceEchoSettings.Save();
+                    Time.timeScale = 1f;
+                    SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+                }
+
+                if (GUI.Button(new Rect(startX + btnW + gap, y + 154f, btnW, 48f), "MAIN LAGI"))
+                {
+                    Time.timeScale = 1f;
+                    SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+                }
+
+                if (GUI.Button(new Rect(startX + (btnW + gap) * 2f, y + 154f, btnW, 48f), "MAIN MENU"))
+                {
+                    Time.timeScale = 1f;
+                    SceneManager.LoadScene("MainMenu");
+                }
             }
-
-            if (GUI.Button(new Rect(x + w - 243f, y + 150f, 195f, 48f), "MAIN MENU"))
+            else
             {
-                Time.timeScale = 1f;
-                SceneManager.LoadScene("MainMenu");
+                if (GUI.Button(new Rect(x + 58f, y + 154f, 195f, 48f), "MAIN LAGI"))
+                {
+                    Time.timeScale = 1f;
+                    SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+                }
+
+                if (GUI.Button(new Rect(x + w - 253f, y + 154f, 195f, 48f), "MAIN MENU"))
+                {
+                    Time.timeScale = 1f;
+                    SceneManager.LoadScene("MainMenu");
+                }
             }
         }
 
@@ -1792,7 +1805,7 @@ namespace EcholocationGame
             float redRatio = EcholocationManager.Instance != null ? EcholocationManager.Instance.redAlertRatio : 0.55f;
             float norm = Mathf.Clamp01(_displayedIndicatorValue / Mathf.Max(1f, maxVal));
 
-            float barWidth = 380f;
+            float barWidth = 420f;
             float barHeight = 16f;
             float x = (Screen.width - barWidth) * 0.5f;
             float y = 24f;
@@ -1812,21 +1825,30 @@ namespace EcholocationGame
             // Fill color based on echolocation intensity (Putih -> Kuning/Oranye -> Merah)
             Color fillCol;
             string statusText;
+            int level = ResonanceEchoSettings.CurrentLevel;
+            bool hasEnemy = ResonanceEchoSettings.LevelHasEnemy;
+
             if (norm < whiteRatio)
             {
                 fillCol = new Color(0.92f, 0.92f, 0.92f, 0.95f);
-                statusText = "RESONANCE ECHO: TENANG - PUTIH (Monster Berhenti Mengejar)";
+                statusText = hasEnemy
+                    ? $"LEVEL {level}: TENANG - PUTIH (Monster Berhenti Mengejar)"
+                    : "LEVEL 1 (Tanpa Monster): ECHO KECIL — Cari Pintu Hijau";
             }
             else if (norm < redRatio)
             {
                 float t = Mathf.Clamp01((norm - whiteRatio) / Mathf.Max(0.01f, redRatio - whiteRatio));
                 fillCol = Color.Lerp(new Color(1f, 0.85f, 0.2f, 1f), new Color(1f, 0.5f, 0.1f, 1f), t);
-                statusText = "RESONANCE ECHO: WASPADA - KUNING (Belum Terdengar Monster)";
+                statusText = hasEnemy
+                    ? $"LEVEL {level}: WASPADA - KUNING (Belum Terdengar Monster)"
+                    : "LEVEL 1 (Tanpa Monster): ECHO SEDANG — Klik Kanan: Tepuk Tangan";
             }
             else
             {
                 fillCol = new Color(1f, 0.12f, 0.12f, 1f);
-                statusText = "RESONANCE ECHO: BAHAYA - MERAH! (Monster Mengejar Titik Suara!)";
+                statusText = hasEnemy
+                    ? $"LEVEL {level}: BAHAYA - MERAH! (Monster Mengejar Titik Suara!)"
+                    : "LEVEL 1 (Tanpa Monster): ECHO BESAR — Menuju Pintu Hijau";
             }
 
             GUI.color = fillCol;

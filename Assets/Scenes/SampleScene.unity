@@ -3337,6 +3337,14 @@ MonoBehaviour:
   menuMode: 1
   mainMenuSceneName: MainMenu
   gameplaySceneName: SampleScene
+  primaryButtonSprite: {fileID: -6142374563283994760, guid: d043becabb8f4a67aebc5500b19c25d0, type: 3}
+  secondaryButtonSprite: {fileID: -6142374563283994760, guid: bef98c83156d461abff5ce905eeeb9a8, type: 3}
+  darkPanelSprite: {fileID: -6142374563283994760, guid: 8bf3dbf9c1be4a84ab0201643a2c6413, type: 3}
+  sonarIconSprite: {fileID: -6142374563283994760, guid: 565008160bf8423c99820ec6b91419ae, type: 3}
+  primaryButtonTexture: {fileID: 2800000, guid: d043becabb8f4a67aebc5500b19c25d0, type: 3}
+  secondaryButtonTexture: {fileID: 2800000, guid: bef98c83156d461abff5ce905eeeb9a8, type: 3}
+  darkPanelTexture: {fileID: 2800000, guid: 8bf3dbf9c1be4a84ab0201643a2c6413, type: 3}
+  sonarIconTexture: {fileID: 2800000, guid: 565008160bf8423c99820ec6b91419ae, type: 3}
 --- !u!114 &1087271256
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -5362,6 +5370,8 @@ MonoBehaviour:
   visibleOnlyWhenScannedByPlayer: 1
   redOutlineColor: {r: 1, g: 0.12, b: 0.12, a: 1}
   baseRedOutlineVisibility: 0
+  wolfModelPrefab: {fileID: 919132149155446097, guid: 70e4569242c1e2e47b7b7bc1b3f0a6b4, type: 3}
+  desiredWolfHeight: 1.18
   patrolPoints:
   - {x: -8, y: 1.1, z: 8}
   - {x: 8, y: 1.1, z: 8}

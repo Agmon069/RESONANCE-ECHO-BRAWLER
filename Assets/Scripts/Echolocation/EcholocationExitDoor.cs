@@ -10,12 +10,14 @@ namespace EcholocationGame
         public Color doorOutlineColor = new Color(0.15f, 1.0f, 0.32f, 1.0f);
         public float interactDistance = 3.2f;
         public Transform doorLeaf;
+        public bool requiresKey = true;
 
         public bool isUnlocked { get; private set; }
         public bool isGoalReached { get; private set; }
 
         private float _openAnimProgress = 0f;
         private Collider _doorCollider;
+        private GameObject _lockIndicatorObj;
 
         private void Awake()
         {
@@ -23,10 +25,22 @@ namespace EcholocationGame
             if (doorLeaf != null)
             {
                 _doorCollider = doorLeaf.GetComponent<Collider>();
+                Transform lockTf = doorLeaf.Find("Door_LockIndicator");
+                if (lockTf != null) _lockIndicatorObj = lockTf.gameObject;
             }
             else
             {
                 _doorCollider = GetComponentInChildren<Collider>();
+            }
+            ApplyLevelDoorRule();
+        }
+
+        public void ApplyLevelDoorRule()
+        {
+            requiresKey = ResonanceEchoSettings.LevelRequiresKey;
+            if (_lockIndicatorObj != null)
+            {
+                _lockIndicatorObj.SetActive(requiresKey);
             }
         }
 
@@ -65,12 +79,19 @@ namespace EcholocationGame
         public bool TryUnlockAndOpen(EcholocationPlayerController player)
         {
             if (isUnlocked) return true;
-            if (player == null || !player.HasKey)
+            if (requiresKey && (player == null || !player.HasKey))
             {
+                if (EcholocationManager.Instance != null)
+                {
+                    EcholocationManager.Instance.PlayDoorLockedSound(transform.position);
+                }
                 return false;
             }
 
-            player.ConsumeKey();
+            if (requiresKey && player != null)
+            {
+                player.ConsumeKey();
+            }
             isUnlocked = true;
             isGoalReached = true;
 
@@ -81,6 +102,7 @@ namespace EcholocationGame
 
             if (EcholocationManager.Instance != null)
             {
+                EcholocationManager.Instance.PlayDoorOpenSound(transform.position);
                 EcholocationManager.Instance.EmitPulse(
                     transform.position,
                     26f,

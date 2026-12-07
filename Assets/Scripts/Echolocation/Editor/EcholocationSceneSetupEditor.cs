@@ -23,6 +23,18 @@ namespace EcholocationGame.Editor
             Scene activeScene = SceneManager.GetActiveScene();
             if (!activeScene.IsValid()) return;
 
+            // Jika scene adalah MainMenu, pastikan MainMenuCanvas terlihat di Hierarchy
+            if (activeScene.name == "MainMenu")
+            {
+                ResonanceEchoMenuUI mainMenu = Object.FindFirstObjectByType<ResonanceEchoMenuUI>();
+                if (mainMenu != null)
+                {
+                    mainMenu.menuMode = ResonanceEchoMenuUI.MenuMode.MainMenu;
+                    mainMenu.EnsureHierarchyUIBuilt();
+                }
+                return;
+            }
+
             // Jika scene yang sedang dibuka BUKAN SampleScene (misal scene dari package dosen),
             // pastikan tidak ada objek Echolocation yang ikut masuk ke scene tersebut.
             if (activeScene.name != TargetEcholocationSceneName)
@@ -30,7 +42,8 @@ namespace EcholocationGame.Editor
                 if (GameObject.Find("EcholocationSystem") != null ||
                     GameObject.Find("EcholocationMap_Root") != null ||
                     GameObject.Find("EcholocationPlayer") != null ||
-                    GameObject.Find("EcholocationEnemy_Red") != null)
+                    GameObject.Find("EcholocationEnemy_Red") != null ||
+                    GameObject.Find("PauseMenuCanvas") != null)
                 {
                     RemoveEcholocationFromCurrentScene();
                 }
@@ -46,6 +59,25 @@ namespace EcholocationGame.Editor
             else
             {
                 existingGen.EnsureCompleteSceneSetup();
+                EcholocationEnemy enemy = Object.FindFirstObjectByType<EcholocationEnemy>(FindObjectsInactive.Include);
+                if (enemy != null)
+                {
+                    enemy.LoadWolfAssetsInEditor();
+                    EditorUtility.SetDirty(enemy);
+                }
+
+                EcholocationSpiderEnemy spider = Object.FindFirstObjectByType<EcholocationSpiderEnemy>(FindObjectsInactive.Include);
+                if (spider != null)
+                {
+                    spider.LoadSpiderAssetsInEditor();
+                    EditorUtility.SetDirty(spider);
+                }
+
+                ResonanceEchoMenuUI pauseMenu = Object.FindFirstObjectByType<ResonanceEchoMenuUI>();
+                if (pauseMenu != null)
+                {
+                    pauseMenu.EnsureHierarchyUIBuilt();
+                }
             }
         }
 
@@ -105,11 +137,20 @@ namespace EcholocationGame.Editor
             GameObject enemyObj = GameObject.Find("EcholocationEnemy_Red");
             if (enemyObj != null) Object.DestroyImmediate(enemyObj);
 
+            GameObject spiderObj = GameObject.Find("EcholocationSpider_Wall");
+            if (spiderObj != null) Object.DestroyImmediate(spiderObj);
+
             GameObject mapObj = GameObject.Find("EcholocationMap_Root");
             if (mapObj != null) Object.DestroyImmediate(mapObj);
 
             GameObject sysObj = GameObject.Find("EcholocationSystem");
             if (sysObj != null) Object.DestroyImmediate(sysObj);
+
+            GameObject pauseCanvas = GameObject.Find("PauseMenuCanvas");
+            if (pauseCanvas != null) Object.DestroyImmediate(pauseCanvas);
+
+            GameObject mainCanvas = GameObject.Find("MainMenuCanvas");
+            if (mainCanvas != null) Object.DestroyImmediate(mainCanvas);
 
             // Nyalakan kembali Directional Light di scene tersebut
             Light[] lights = Object.FindObjectsByType<Light>(FindObjectsSortMode.None);

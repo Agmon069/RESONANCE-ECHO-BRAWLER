@@ -104,6 +104,10 @@ namespace EcholocationGame
         private AudioClip _impactClip;
         private AudioClip _throwClip;
         private AudioClip _monsterStepClip;
+        private AudioClip _spiderStepClip;
+        private AudioClip _clapClip;
+        private AudioClip _doorOpenClip;
+        private AudioClip _doorLockedClip;
 
         public float IndicatorNormalized => Mathf.Clamp01(indicatorValue / Mathf.Max(1f, maxIndicatorValue));
 
@@ -409,9 +413,43 @@ namespace EcholocationGame
             PlaySpatialSound(_monsterStepClip, monsterFootPos, isChasing ? 0.55f : 0.35f, Random.Range(0.7f, 0.85f));
         }
 
+        /// <summary>
+        /// Gelombang echolocation merah dari langkah kaki Laba-Laba yang merangkak di dinding.
+        /// </summary>
+        public void EmitSpiderStepPulse(Vector3 spiderPos, bool isChasing)
+        {
+            float radius = isChasing ? 9.5f : 6.8f;
+            float speed = isChasing ? 12.5f : 9.5f;
+            float duration = isChasing ? 1.65f : 1.35f;
+            float ringW = isChasing ? 0.22f : 0.18f;
+            Color spiderRed = new Color(1f, 0.24f, 0.12f, 1f);
+
+            EmitPulse(spiderPos, radius, speed, duration, ringW, 0.88f, spiderRed, false, false);
+            PlaySpatialSound(_spiderStepClip, spiderPos, isChasing ? 0.42f : 0.26f, Random.Range(1.05f, 1.25f));
+        }
+
+        /// <summary>
+        /// Echolocation manual tanpa benda (klik kanan / Q / R3): menghasilkan efek suara tepuk tangan.
+        /// </summary>
+        public void EmitClapPingPulse(Vector3 handPosition)
+        {
+            EmitPulse(handPosition, 18.5f, 17.5f, 2.7f, 0.26f, 0.96f, Color.white, true);
+            PlaySpatialSound(_clapClip, handPosition, 0.72f, Random.Range(0.96f, 1.05f));
+        }
+
         public void PlayThrowWhoosh(Vector3 pos)
         {
             PlaySpatialSound(_throwClip, pos, 0.35f, Random.Range(0.95f, 1.08f));
+        }
+
+        public void PlayDoorOpenSound(Vector3 pos)
+        {
+            PlaySpatialSound(_doorOpenClip, pos, 0.85f, 1.0f);
+        }
+
+        public void PlayDoorLockedSound(Vector3 pos)
+        {
+            PlaySpatialSound(_doorLockedClip, pos, 0.75f, 1.0f);
         }
 
         private void PlaySpatialSound(AudioClip clip, Vector3 pos, float volume, float pitch)
@@ -490,6 +528,88 @@ namespace EcholocationGame
             }
             _monsterStepClip = AudioClip.Create("ProcMonsterStep", monsterSamples, 1, sampleRate, false);
             _monsterStepClip.SetData(monsterData, 0);
+
+            // 5. Hand clap (efek suara tepuk tangan untuk echo klik kanan tanpa benda)
+            int clapSamples = sampleRate / 4;
+            float[] clapData = new float[clapSamples];
+            System.Random rng = new System.Random(1337);
+            float prevNoise = 0f;
+            for (int i = 0; i < clapSamples; i++)
+            {
+                float t = (float)i / sampleRate;
+                float rawNoise = (float)(rng.NextDouble() * 2.0 - 1.0);
+                // Bandpass ringan untuk karakter suara telapak tangan
+                float crispNoise = rawNoise - prevNoise * 0.55f;
+                prevNoise = rawNoise;
+
+                float hit1 = Mathf.Exp(-t * 165f);
+                float hit2 = t >= 0.011f ? Mathf.Exp(-(t - 0.011f) * 140f) * 0.85f : 0f;
+                float hit3 = t >= 0.023f ? Mathf.Exp(-(t - 0.023f) * 62f) * 0.75f : 0f;
+                float tail = Mathf.Exp(-t * 24f) * 0.30f;
+
+                float cavityTone = (Mathf.Sin(2f * Mathf.PI * 420f * t) * 0.28f
+                                  + Mathf.Sin(2f * Mathf.PI * 1080f * t) * 0.22f) * Mathf.Exp(-t * 75f);
+
+                float env = hit1 + hit2 + hit3 + tail;
+                clapData[i] = Mathf.Clamp(crispNoise * env * 0.85f + cavityTone, -1f, 1f);
+            }
+            _clapClip = AudioClip.Create("ProcClap", clapSamples, 1, sampleRate, false);
+            _clapClip.SetData(clapData, 0);
+
+            // 6. Door unlock & heavy slide open sound
+            int doorOpenSamples = Mathf.RoundToInt(sampleRate * 0.68f);
+            float[] doorOpenData = new float[doorOpenSamples];
+            for (int i = 0; i < doorOpenSamples; i++)
+            {
+                float t = (float)i / sampleRate;
+                float latchEnv = Mathf.Exp(-t * 48f);
+                float latchClick = (Mathf.Sin(2f * Mathf.PI * 760f * t) * 0.55f
+                                  + Mathf.Sin(2f * Mathf.PI * 1380f * t) * 0.35f) * latchEnv;
+
+                float slideT = Mathf.Max(0f, t - 0.06f);
+                float slideEnv = t > 0.06f ? Mathf.Sin(Mathf.Clamp01(slideT / 0.60f) * Mathf.PI) : 0f;
+                float slideFreq = Mathf.Lerp(58f, 118f, Mathf.Clamp01(slideT / 0.60f));
+                float slideHum = (Mathf.Sin(2f * Mathf.PI * slideFreq * slideT) * 0.55f
+                                + Mathf.Sin(2f * Mathf.PI * (slideFreq * 2.1f) * slideT) * 0.22f) * slideEnv;
+
+                float scrapeNoise = (float)(rng.NextDouble() * 2.0 - 1.0) * slideEnv * 0.14f;
+                doorOpenData[i] = Mathf.Clamp(latchClick + slideHum + scrapeNoise, -1f, 1f);
+            }
+            _doorOpenClip = AudioClip.Create("ProcDoorOpen", doorOpenSamples, 1, sampleRate, false);
+            _doorOpenClip.SetData(doorOpenData, 0);
+
+            // 7. Door locked rattle sound (untuk Level 3 jika belum membawa kunci)
+            int doorLockedSamples = Mathf.RoundToInt(sampleRate * 0.26f);
+            float[] doorLockedData = new float[doorLockedSamples];
+            for (int i = 0; i < doorLockedSamples; i++)
+            {
+                float t = (float)i / sampleRate;
+                float clunk1 = Mathf.Exp(-t * 45f);
+                float clunk2 = t >= 0.11f ? Mathf.Exp(-(t - 0.11f) * 48f) * 0.85f : 0f;
+                float metallic = Mathf.Sin(2f * Mathf.PI * 185f * t) * 0.6f
+                               + Mathf.Sin(2f * Mathf.PI * 440f * t) * 0.35f;
+                float rattleNoise = (float)(rng.NextDouble() * 2.0 - 1.0) * 0.22f;
+                doorLockedData[i] = Mathf.Clamp((metallic + rattleNoise) * (clunk1 + clunk2), -1f, 1f);
+            }
+            _doorLockedClip = AudioClip.Create("ProcDoorLocked", doorLockedSamples, 1, sampleRate, false);
+            _doorLockedClip.SetData(doorLockedData, 0);
+
+            // 8. Spider skitter step sound (ketukan kaki cepat saat merangkak di dinding)
+            int spiderSamples = sampleRate / 8;
+            float[] spiderData = new float[spiderSamples];
+            for (int i = 0; i < spiderSamples; i++)
+            {
+                float t = (float)i / sampleRate;
+                float tap1 = Mathf.Exp(-t * 180f);
+                float tap2 = t >= 0.032f ? Mathf.Exp(-(t - 0.032f) * 190f) * 0.75f : 0f;
+                float tap3 = t >= 0.068f ? Mathf.Exp(-(t - 0.068f) * 170f) * 0.65f : 0f;
+                float chitter = Mathf.Sin(2f * Mathf.PI * 820f * t) * 0.45f
+                              + Mathf.Sin(2f * Mathf.PI * 1650f * t) * 0.25f
+                              + (float)(rng.NextDouble() * 2.0 - 1.0) * 0.35f;
+                spiderData[i] = Mathf.Clamp(chitter * (tap1 + tap2 + tap3), -1f, 1f);
+            }
+            _spiderStepClip = AudioClip.Create("ProcSpiderStep", spiderSamples, 1, sampleRate, false);
+            _spiderStepClip.SetData(spiderData, 0);
         }
     }
 }

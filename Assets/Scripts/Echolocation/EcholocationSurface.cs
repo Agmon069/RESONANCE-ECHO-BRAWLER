@@ -73,20 +73,45 @@ namespace EcholocationGame
             if (_renderer == null) return;
 
             Shader shader = Shader.Find("Custom/Echolocation");
-            if (shader != null && (_renderer.sharedMaterial == null || _renderer.sharedMaterial.shader != shader))
+            if (shader != null)
             {
-                if (EcholocationManager.Instance != null)
+                Material echoMat = null;
+                Material[] currentMats = _renderer.sharedMaterials;
+                bool needsReplace = currentMats == null || currentMats.Length == 0;
+                if (!needsReplace)
                 {
-                    _renderer.sharedMaterial = EcholocationManager.Instance.GetOrCreateMaterial();
-                }
-                else
-                {
-                    Material mat = new Material(shader)
+                    for (int i = 0; i < currentMats.Length; i++)
                     {
-                        name = "Echolocation_RuntimeMat",
-                        enableInstancing = true
-                    };
-                    _renderer.sharedMaterial = mat;
+                        if (currentMats[i] == null || currentMats[i].shader != shader)
+                        {
+                            needsReplace = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (needsReplace)
+                {
+                    if (EcholocationManager.Instance != null)
+                    {
+                        echoMat = EcholocationManager.Instance.GetOrCreateMaterial();
+                    }
+                    else
+                    {
+                        echoMat = new Material(shader)
+                        {
+                            name = "Echolocation_RuntimeMat",
+                            enableInstancing = true
+                        };
+                    }
+
+                    int slotCount = (currentMats != null && currentMats.Length > 0) ? currentMats.Length : 1;
+                    Material[] newMats = new Material[slotCount];
+                    for (int i = 0; i < slotCount; i++)
+                    {
+                        newMats[i] = echoMat;
+                    }
+                    _renderer.sharedMaterials = newMats;
                 }
             }
 

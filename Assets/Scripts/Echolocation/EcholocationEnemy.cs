@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.Playables;
 
 namespace EcholocationGame
 {
@@ -31,6 +33,15 @@ namespace EcholocationGame
         [Range(0f, 1f)]
         public float baseRedOutlineVisibility = 0.0f;
 
+        [Header("Model & Animasi Serigala (Assets/Models/serigala.fbx)")]
+        public GameObject wolfModelPrefab;
+        public AnimationClip idleClip;
+        public AnimationClip creepClip;
+        public AnimationClip walkClip;
+        public AnimationClip runClip;
+        public AnimationClip sitClip;
+        public float desiredWolfHeight = 1.18f;
+
         [Header("Patrol Waypoints")]
         public Vector3[] patrolPoints = new Vector3[]
         {
@@ -49,22 +60,85 @@ namespace EcholocationGame
         private float _verticalVelocity = 0f;
         private float _animTime = 0f;
 
-        // Visual body parts for procedural walk/menacing animation
+        // Visual body parts & Wolf animation graph
         private Transform _visualRoot;
         private Transform _headPart;
         private Transform _leftArmPart;
         private Transform _rightArmPart;
+        private bool _usingWolfModel;
+        private Animator _wolfAnimator;
+        private PlayableGraph _playableGraph;
+        private AnimationMixerPlayable _mixerPlayable;
+        private readonly AnimationClipPlayable[] _clipPlayables = new AnimationClipPlayable[4];
+        private readonly AnimationClip[] _boundClips = new AnimationClip[4];
+        private readonly float[] _clipWeights = new float[4];
+        private readonly float[] _clipTimers = new float[4];
+        private bool _graphValid;
+
         private readonly List<EcholocationSurface> _enemySurfaces = new List<EcholocationSurface>();
         private readonly List<Renderer> _enemyRenderers = new List<Renderer>();
 
         // Player catch event
         public static float LastCatchTime { get; private set; } = -100f;
 
+        public static void TriggerCatchFlash()
+        {
+            LastCatchTime = Time.time;
+        }
+
+        private void OnValidate()
+        {
+            LoadWolfAssetsInEditor();
+        }
+
         private void Awake()
         {
             _controller = GetComponent<CharacterController>();
             _spawnPosition = transform.position;
+            LoadWolfAssetsInEditor();
             BuildRedOutlinedMonsterVisuals();
+        }
+
+        public void LoadWolfAssetsInEditor()
+        {
+#if UNITY_EDITOR
+            const string wolfPath = "Assets/Models/serigala.fbx";
+            Object[] subAssets = UnityEditor.AssetDatabase.LoadAllAssetsAtPath(wolfPath);
+            if (subAssets == null || subAssets.Length == 0) return;
+
+            if (wolfModelPrefab == null)
+            {
+                wolfModelPrefab = UnityEditor.AssetDatabase.LoadAssetAtPath<GameObject>(wolfPath);
+            }
+
+            foreach (Object obj in subAssets)
+            {
+                if (obj is AnimationClip clip && !clip.name.StartsWith("__preview__"))
+                {
+                    string lower = clip.name.ToLowerInvariant();
+                    if (runClip == null && lower.Contains("run")) runClip = clip;
+                    else if (walkClip == null && lower.Contains("walk")) walkClip = clip;
+                    else if (creepClip == null && lower.Contains("creep")) creepClip = clip;
+                    else if (idleClip == null && lower.Contains("idle")) idleClip = clip;
+                    else if (sitClip == null && (lower.Contains("sit") || lower.Contains("site"))) sitClip = clip;
+                }
+            }
+#endif
+        }
+
+        public void ConfigureForLevel(Vector3 spawnPos, Vector3[] newPatrolPoints)
+        {
+            _spawnPosition = spawnPos;
+            patrolPoints = newPatrolPoints;
+            _currentPatrolIndex = 0;
+            currentState = EnemyState.Patrol;
+            _searchTimer = 0f;
+            _stepDistanceAccum = 0f;
+
+            if (_controller != null) _controller.enabled = false;
+            transform.position = spawnPos;
+            transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+            if (_controller != null) _controller.enabled = true;
         }
 
         private void OnEnable()
@@ -93,6 +167,11 @@ namespace EcholocationGame
             {
                 EcholocationManager.Instance.OnPlayerEcholocationEmitted -= HandleEcholocationDetected;
             }
+        }
+
+        private void OnDestroy()
+        {
+            DestroyWolfPlayableGraph();
         }
 
         /// <summary>
@@ -257,26 +336,33 @@ namespace EcholocationGame
 
         private void UpdateMonsterAnimationAndRedOutline(float currentSpeed, float indicator01, float dt)
         {
-            _animTime += dt * Mathf.Max(1.5f, currentSpeed * 1.6f);
-
-            if (_visualRoot != null)
+            if (_usingWolfModel && _graphValid && _playableGraph.IsValid())
             {
-                float bob = Mathf.Abs(Mathf.Sin(_animTime)) * 0.06f;
-                _visualRoot.localPosition = new Vector3(0f, bob, 0f);
+                UpdateWolfAnimationPlayables(currentSpeed, indicator01, dt);
             }
-
-            if (_leftArmPart != null && _rightArmPart != null)
+            else if (!_usingWolfModel)
             {
-                float swing = Mathf.Sin(_animTime) * (currentState == EnemyState.ApproachingEcholocation ? 38f : 18f);
-                float reachForward = currentState == EnemyState.ApproachingEcholocation ? -35f : -10f;
-                _leftArmPart.localRotation = Quaternion.Euler(reachForward + swing, 0f, 12f);
-                _rightArmPart.localRotation = Quaternion.Euler(reachForward - swing, 0f, -12f);
-            }
+                _animTime += dt * Mathf.Max(1.5f, currentSpeed * 1.6f);
 
-            if (_headPart != null)
-            {
-                float headTilt = Mathf.Sin(_animTime * 0.7f) * 8f;
-                _headPart.localRotation = Quaternion.Euler(0f, headTilt, 0f);
+                if (_visualRoot != null)
+                {
+                    float bob = Mathf.Abs(Mathf.Sin(_animTime)) * 0.06f;
+                    _visualRoot.localPosition = new Vector3(0f, bob, 0f);
+                }
+
+                if (_leftArmPart != null && _rightArmPart != null)
+                {
+                    float swing = Mathf.Sin(_animTime) * (currentState == EnemyState.ApproachingEcholocation ? 38f : 18f);
+                    float reachForward = currentState == EnemyState.ApproachingEcholocation ? -35f : -10f;
+                    _leftArmPart.localRotation = Quaternion.Euler(reachForward + swing, 0f, 12f);
+                    _rightArmPart.localRotation = Quaternion.Euler(reachForward - swing, 0f, -12f);
+                }
+
+                if (_headPart != null)
+                {
+                    float headTilt = Mathf.Sin(_animTime * 0.7f) * 8f;
+                    _headPart.localRotation = Quaternion.Euler(0f, headTilt, 0f);
+                }
             }
 
             // Monster aktif namun tidak terlihat dalam gelap; hanya menyala merah jika terkena gelombang echo dari kita
@@ -299,6 +385,71 @@ namespace EcholocationGame
             }
         }
 
+        private void UpdateWolfAnimationPlayables(float currentSpeed, float indicator01, float dt)
+        {
+            // Tentukan clip target: 0 = Idle, 1 = Creep, 2 = Walk, 3 = Run
+            int activeIdx;
+            if (currentSpeed < 0.15f || currentState == EnemyState.SearchingLastEcho)
+            {
+                activeIdx = 0; // 04_Idle_Object_4
+            }
+            else if (currentState == EnemyState.ApproachingEcholocation)
+            {
+                activeIdx = (indicator01 >= 0.45f || currentSpeed >= 4.0f) ? 3 : 1; // 01_Run atau 03_creep
+            }
+            else
+            {
+                activeIdx = 2; // 02_walk_Object_4
+            }
+
+            // Jika clip pada indeks target tidak tersedia, cari fallback yang ada
+            if (_boundClips[activeIdx] == null)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    if (_boundClips[i] != null)
+                    {
+                        activeIdx = i;
+                        break;
+                    }
+                }
+            }
+
+            float[] rateByClip =
+            {
+                1.0f,
+                Mathf.Max(0.75f, currentSpeed / 2.2f),
+                Mathf.Max(0.80f, currentSpeed / 2.0f),
+                Mathf.Max(0.95f, currentSpeed / 4.4f)
+            };
+
+            float totalWeight = 0f;
+            for (int i = 0; i < 4; i++)
+            {
+                float targetW = (i == activeIdx && _boundClips[i] != null) ? 1f : 0f;
+                _clipWeights[i] = Mathf.MoveTowards(_clipWeights[i], targetW, dt * 8f);
+                totalWeight += _clipWeights[i];
+
+                if (_boundClips[i] != null && _clipPlayables[i].IsValid())
+                {
+                    _clipTimers[i] += dt * rateByClip[i];
+                    float len = Mathf.Max(0.05f, _boundClips[i].length);
+                    _clipPlayables[i].SetTime(Mathf.Repeat(_clipTimers[i], len));
+                }
+            }
+
+            if (totalWeight > 0.001f)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    if (_clipPlayables[i].IsValid())
+                    {
+                        _mixerPlayable.SetInputWeight(i, _clipWeights[i] / totalWeight);
+                    }
+                }
+            }
+        }
+
         private void CheckPlayerCatch()
         {
             if (EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached) return;
@@ -310,10 +461,11 @@ namespace EcholocationGame
             {
                 LastCatchTime = Time.time;
 
-                // Reset posisi player & monster agar bisa lanjut bermain (langsung di permukaan lantai agar tidak jatuh)
+                // Reset posisi player & monster ke titik spawn level aktif agar tidak tertembus dinding
+                Vector3 levelSpawn = EcholocationMapGenerator.GetPlayerSpawnPosition(ResonanceEchoSettings.CurrentLevel);
                 CharacterController playerCC = player.GetComponent<CharacterController>();
                 if (playerCC != null) playerCC.enabled = false;
-                player.transform.position = new Vector3(0f, 0.90f, -7.5f);
+                player.transform.position = levelSpawn;
                 player.transform.rotation = Quaternion.identity;
                 if (playerCC != null) playerCC.enabled = true;
                 player.ResetGroundingState();
@@ -333,6 +485,8 @@ namespace EcholocationGame
 
         public void BuildRedOutlinedMonsterVisuals()
         {
+            DestroyWolfPlayableGraph();
+
             Transform existing = transform.Find("MonsterVisual_Root");
             if (existing != null)
             {
@@ -341,12 +495,26 @@ namespace EcholocationGame
             }
             _enemySurfaces.Clear();
             _enemyRenderers.Clear();
+            _headPart = null;
+            _leftArmPart = null;
+            _rightArmPart = null;
+            _wolfAnimator = null;
+            _usingWolfModel = false;
 
             GameObject root = new GameObject("MonsterVisual_Root");
             root.transform.SetParent(transform, false);
             root.transform.localPosition = Vector3.zero;
             _visualRoot = root.transform;
 
+            LoadWolfAssetsInEditor();
+
+            if (wolfModelPrefab != null)
+            {
+                BuildWolfModelVisuals();
+                return;
+            }
+
+            // Fallback prosedural jika model FBX belum terhubung
             // 1. Torso (Balok Tegak dengan Outliner Merah)
             GameObject torso = EcholocationMeshBuilder.CreateBox(
                 "Monster_Torso",
@@ -490,6 +658,190 @@ namespace EcholocationGame
                 rend.enabled = true;
                 _enemyRenderers.Add(rend);
             }
+        }
+
+        private void BuildWolfModelVisuals()
+        {
+            GameObject wolfObj = Instantiate(wolfModelPrefab, _visualRoot, false);
+            wolfObj.name = "Wolf_Serigala_Model";
+            wolfObj.transform.localPosition = Vector3.zero;
+            wolfObj.transform.localRotation = Quaternion.identity;
+            wolfObj.transform.localScale = Vector3.one;
+            _usingWolfModel = true;
+
+            Collider[] wolfCols = wolfObj.GetComponentsInChildren<Collider>(true);
+            foreach (Collider c in wolfCols)
+            {
+                if (c == null) continue;
+                if (Application.isPlaying) Destroy(c);
+                else DestroyImmediate(c);
+            }
+
+            _wolfAnimator = wolfObj.GetComponentInChildren<Animator>();
+            if (_wolfAnimator == null)
+            {
+                _wolfAnimator = wolfObj.AddComponent<Animator>();
+            }
+            _wolfAnimator.applyRootMotion = false;
+            _wolfAnimator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            if (Application.isPlaying)
+            {
+                _wolfAnimator.Update(0f);
+            }
+
+            Renderer[] renderers = wolfObj.GetComponentsInChildren<Renderer>(true);
+            Bounds combinedWorldBounds = new Bounds();
+            bool hasBounds = false;
+            Renderer bodyRend = null;
+            Renderer eyeRend = null;
+
+            foreach (Renderer rend in renderers)
+            {
+                if (rend == null) continue;
+                rend.enabled = true;
+                if (rend is SkinnedMeshRenderer smr)
+                {
+                    smr.updateWhenOffscreen = true;
+                }
+
+                EcholocationSurface surf = rend.GetComponent<EcholocationSurface>();
+                if (surf == null) surf = rend.gameObject.AddComponent<EcholocationSurface>();
+                surf.shapeMode = EchoShapeMode.Sphere;
+                surf.primitiveKind = EchoPrimitiveKind.ExistingMesh;
+                surf.edgeColor = redOutlineColor;
+                surf.alwaysVisibleEdge = visibleOnlyWhenScannedByPlayer ? 0f : baseRedOutlineVisibility;
+                surf.receiveMonsterEcho = !visibleOnlyWhenScannedByPlayer;
+                surf.edgeWidth = 2.0f;
+                surf.ApplySetup();
+
+                _enemySurfaces.Add(surf);
+                _enemyRenderers.Add(rend);
+
+                Bounds b = rend.bounds;
+                if (b.size.sqrMagnitude > 0.0001f)
+                {
+                    if (!hasBounds)
+                    {
+                        combinedWorldBounds = b;
+                        hasBounds = true;
+                    }
+                    else
+                    {
+                        combinedWorldBounds.Encapsulate(b);
+                    }
+                }
+
+                string n = rend.name.ToLowerInvariant();
+                if (bodyRend == null && (n.Contains("wolf1") || n.Contains("wolf2") || n.Contains("fur")))
+                {
+                    bodyRend = rend;
+                }
+                if (eyeRend == null && (n.Contains("eye") || n.Contains("teeth")))
+                {
+                    eyeRend = rend;
+                }
+            }
+
+            // Orientasikan arah hadap serigala ke depan (+Z) menggunakan posisi mata/gigi relatif terhadap badan
+            if (bodyRend != null && eyeRend != null)
+            {
+                Vector3 eyeDirLocal = _visualRoot.InverseTransformPoint(eyeRend.bounds.center) - _visualRoot.InverseTransformPoint(bodyRend.bounds.center);
+                eyeDirLocal.y = 0f;
+                if (eyeDirLocal.sqrMagnitude > 0.0001f)
+                {
+                    if (Mathf.Abs(eyeDirLocal.z) >= Mathf.Abs(eyeDirLocal.x))
+                    {
+                        if (eyeDirLocal.z < 0f)
+                        {
+                            wolfObj.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+                        }
+                    }
+                    else
+                    {
+                        float yaw = eyeDirLocal.x > 0f ? -90f : 90f;
+                        wolfObj.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
+                    }
+                }
+            }
+
+            // Normalisasi ukuran serigala & tempelkan cakarnya tepat di permukaan lantai
+            if (hasBounds && combinedWorldBounds.size.y > 0.02f)
+            {
+                float scaleFactor = Mathf.Clamp(desiredWolfHeight / combinedWorldBounds.size.y, 0.5f, 4.0f);
+                wolfObj.transform.localScale = Vector3.one * scaleFactor;
+
+                // Hitung jarak dasar kaki setelah diskalakan agar menapak lantai (-height * 0.5 + center.y)
+                float footWorldY = transform.position.y + (_controller != null ? (_controller.center.y - _controller.height * 0.5f) : -1.0f);
+                float currentMinYLocal = _visualRoot.InverseTransformPoint(new Vector3(0f, combinedWorldBounds.min.y, 0f)).y;
+                float targetMinYLocal = footWorldY - transform.position.y;
+                float offsetY = targetMinYLocal - currentMinYLocal * scaleFactor;
+                wolfObj.transform.localPosition = new Vector3(0f, offsetY, 0f);
+            }
+            else
+            {
+                wolfObj.transform.localScale = Vector3.one * 2.1f;
+                wolfObj.transform.localPosition = new Vector3(0f, -1.0f, 0f);
+            }
+
+            if (Application.isPlaying)
+            {
+                SetupWolfPlayableGraph(_wolfAnimator);
+            }
+        }
+
+        private void SetupWolfPlayableGraph(Animator animator)
+        {
+            DestroyWolfPlayableGraph();
+            if (animator == null) return;
+
+            _boundClips[0] = idleClip != null ? idleClip : (walkClip != null ? walkClip : runClip);
+            _boundClips[1] = creepClip != null ? creepClip : (walkClip != null ? walkClip : idleClip);
+            _boundClips[2] = walkClip != null ? walkClip : (runClip != null ? runClip : idleClip);
+            _boundClips[3] = runClip != null ? runClip : (walkClip != null ? walkClip : idleClip);
+
+            bool hasAnyClip = false;
+            for (int i = 0; i < 4; i++)
+            {
+                if (_boundClips[i] != null) hasAnyClip = true;
+                _clipWeights[i] = 0f;
+                _clipTimers[i] = 0f;
+            }
+            if (!hasAnyClip) return;
+
+            _playableGraph = PlayableGraph.Create("WolfEcholocationAnimGraph");
+            _playableGraph.SetTimeUpdateMode(DirectorUpdateMode.GameTime);
+
+            _mixerPlayable = AnimationMixerPlayable.Create(_playableGraph, 4);
+            for (int i = 0; i < 4; i++)
+            {
+                if (_boundClips[i] != null)
+                {
+                    AnimationClipPlayable clipPlayable = AnimationClipPlayable.Create(_playableGraph, _boundClips[i]);
+                    clipPlayable.SetSpeed(0d); // SetTime di Update menangani looping halus tanpa terhenti di akhir klip FBX
+                    _playableGraph.Connect(clipPlayable, 0, _mixerPlayable, i);
+                    _clipPlayables[i] = clipPlayable;
+                }
+            }
+
+            // Mulai dengan animasi Walk/Idle aktif penuh
+            int startIdx = _boundClips[2] != null ? 2 : 0;
+            _clipWeights[startIdx] = 1f;
+            _mixerPlayable.SetInputWeight(startIdx, 1f);
+
+            AnimationPlayableOutput output = AnimationPlayableOutput.Create(_playableGraph, "WolfAnimation", animator);
+            output.SetSourcePlayable(_mixerPlayable);
+
+            _playableGraph.Play();
+            _graphValid = true;
+        }
+
+        private void DestroyWolfPlayableGraph()
+        {
+            if (_graphValid && _playableGraph.IsValid())
+            {
+                _playableGraph.Destroy();
+            }
+            _graphValid = false;
         }
     }
 }

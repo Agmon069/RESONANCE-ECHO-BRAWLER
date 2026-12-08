@@ -114,6 +114,13 @@ namespace EcholocationGame
         private string _toastMessage = string.Empty;
         private float _toastExpireTime = -10f;
 
+        // Victory overlay selection state (Controller / Keyboard / Mouse)
+        private int _victorySelectedIndex = 0;
+        private float _victoryNavCooldown = 0f;
+        private bool _wasGoalReached = false;
+        private float _victoryShownTime = -10f;
+        private Vector2 _lastVictoryMousePos = new Vector2(-9999f, -9999f);
+
         public bool HasKey => _itemCounts[(int)EchoItemType.Kunci] > 0;
 
         public void ConsumeKey()
@@ -299,6 +306,22 @@ namespace EcholocationGame
         private void Update()
         {
             bool goalReached = EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached;
+            if (!goalReached)
+            {
+                _wasGoalReached = false;
+            }
+            else if (!ResonanceEchoMenuUI.IsGamePaused)
+            {
+                if (!_wasGoalReached)
+                {
+                    _wasGoalReached = true;
+                    _victorySelectedIndex = 0;
+                    _victoryNavCooldown = 0.25f;
+                    _victoryShownTime = Time.unscaledTime;
+                }
+                HandleVictoryOverlayInput();
+            }
+
             if (ResonanceEchoMenuUI.IsGamePaused || goalReached)
             {
                 _actionJumpQueued = false;
@@ -1708,6 +1731,129 @@ namespace EcholocationGame
             }
         }
 
+        private void HandleVictoryOverlayInput()
+        {
+            if (_victoryNavCooldown > 0f)
+            {
+                _victoryNavCooldown -= Time.unscaledDeltaTime;
+            }
+
+            bool hasNextLevel = ResonanceEchoSettings.CurrentLevel < ResonanceEchoSettings.MaxLevel;
+            int optionCount = hasNextLevel ? 3 : 2;
+            _victorySelectedIndex = Mathf.Clamp(_victorySelectedIndex, 0, optionCount - 1);
+
+            int stepDir = 0;
+            bool submitPressed = false;
+
+#if ENABLE_INPUT_SYSTEM
+            var kb = Keyboard.current;
+            if (kb != null)
+            {
+                if (kb.leftArrowKey.wasPressedThisFrame || kb.aKey.wasPressedThisFrame) stepDir = -1;
+                else if (kb.rightArrowKey.wasPressedThisFrame || kb.dKey.wasPressedThisFrame) stepDir = 1;
+
+                submitPressed |= kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame || kb.spaceKey.wasPressedThisFrame;
+            }
+
+            var gp = Gamepad.current;
+            if (gp != null)
+            {
+                if (gp.dpad.left.wasPressedThisFrame || gp.leftShoulder.wasPressedThisFrame)
+                {
+                    stepDir = -1;
+                }
+                else if (gp.dpad.right.wasPressedThisFrame || gp.rightShoulder.wasPressedThisFrame)
+                {
+                    stepDir = 1;
+                }
+                else if (_victoryNavCooldown <= 0f)
+                {
+                    float stickX = gp.leftStick.ReadValue().x;
+                    float dpadX = gp.dpad.ReadValue().x;
+                    float gx = Mathf.Abs(dpadX) > 0.45f ? dpadX : (Mathf.Abs(stickX) > 0.55f ? stickX : 0f);
+                    if (Mathf.Abs(gx) > 0.45f)
+                    {
+                        stepDir = gx > 0f ? 1 : -1;
+                    }
+                }
+
+                submitPressed |= gp.buttonSouth.wasPressedThisFrame;
+            }
+
+            var js = Joystick.current;
+            if (js != null)
+            {
+                if (_victoryNavCooldown <= 0f)
+                {
+                    float jx = js.stick.ReadValue().x;
+                    DpadControl hat = js.TryGetChildControl<DpadControl>("hatswitch") ?? js.TryGetChildControl<DpadControl>("hat");
+                    if (hat != null)
+                    {
+                        float hx = hat.ReadValue().x;
+                        if (Mathf.Abs(hx) > 0.45f) jx = hx;
+                    }
+
+                    if (Mathf.Abs(jx) > 0.55f)
+                    {
+                        stepDir = jx > 0f ? 1 : -1;
+                    }
+                }
+
+                submitPressed |= WasJoystickButtonPressedThisFrame(js, "button2") || WasJoystickButtonPressedThisFrame(js, "button3");
+            }
+#endif
+
+            if (stepDir != 0)
+            {
+                _victorySelectedIndex = (_victorySelectedIndex + (stepDir > 0 ? 1 : optionCount - 1)) % optionCount;
+                _victoryNavCooldown = 0.20f;
+            }
+
+            if (submitPressed && Time.unscaledTime - _victoryShownTime > 0.28f)
+            {
+                ExecuteVictoryAction(_victorySelectedIndex, hasNextLevel);
+            }
+        }
+
+        private static void ExecuteVictoryAction(int selectedIndex, bool hasNextLevel)
+        {
+            int curLevel = ResonanceEchoSettings.CurrentLevel;
+            if (hasNextLevel)
+            {
+                switch (selectedIndex)
+                {
+                    case 0:
+                        ResonanceEchoSettings.CurrentLevel = curLevel + 1;
+                        ResonanceEchoSettings.Save();
+                        Time.timeScale = 1f;
+                        SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+                        break;
+                    case 1:
+                        Time.timeScale = 1f;
+                        SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+                        break;
+                    case 2:
+                        Time.timeScale = 1f;
+                        SceneManager.LoadScene("MainMenu");
+                        break;
+                }
+            }
+            else
+            {
+                switch (selectedIndex)
+                {
+                    case 0:
+                        Time.timeScale = 1f;
+                        SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+                        break;
+                    case 1:
+                        Time.timeScale = 1f;
+                        SceneManager.LoadScene("MainMenu");
+                        break;
+                }
+            }
+        }
+
         private void DrawVictoryOverlay()
         {
             GUI.color = new Color(0f, 0f, 0f, 0.85f);
@@ -1717,7 +1863,7 @@ namespace EcholocationGame
             bool hasNextLevel = curLevel < ResonanceEchoSettings.MaxLevel;
 
             float w = 560f;
-            float h = 260f;
+            float h = 276f;
             float x = (Screen.width - w) * 0.5f;
             float y = (Screen.height - h) * 0.5f;
 
@@ -1756,46 +1902,93 @@ namespace EcholocationGame
             GUI.Label(new Rect(x, y + 28f, w, 40f), titleText, titleStyle);
             GUI.Label(new Rect(x + 16f, y + 74f, w - 32f, 34f), subText, subStyle);
 
-            if (hasNextLevel)
+            string[] labels = hasNextLevel
+                ? new[] { $"LEVEL {curLevel + 1}", "MAIN LAGI", "MAIN MENU" }
+                : new[] { "MAIN LAGI", "MAIN MENU" };
+
+            int btnCount = labels.Length;
+            float btnW = hasNextLevel ? 158f : 195f;
+            float gap = hasNextLevel ? 16f : 54f;
+            float startX = x + (w - (btnW * btnCount + gap * (btnCount - 1))) * 0.5f;
+            float btnY = y + 150f;
+            float btnH = 48f;
+
+            bool mouseMoved = false;
+            if (Event.current.type == EventType.Repaint)
             {
-                float btnW = 158f;
-                float gap = 16f;
-                float startX = x + (w - (btnW * 3f + gap * 2f)) * 0.5f;
-
-                if (GUI.Button(new Rect(startX, y + 154f, btnW, 48f), $"LEVEL {curLevel + 1}"))
+                if (_lastVictoryMousePos.x < -5000f)
                 {
-                    ResonanceEchoSettings.CurrentLevel = curLevel + 1;
-                    ResonanceEchoSettings.Save();
-                    Time.timeScale = 1f;
-                    SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+                    _lastVictoryMousePos = Event.current.mousePosition;
                 }
-
-                if (GUI.Button(new Rect(startX + btnW + gap, y + 154f, btnW, 48f), "MAIN LAGI"))
+                else if ((Event.current.mousePosition - _lastVictoryMousePos).sqrMagnitude > 2f)
                 {
-                    Time.timeScale = 1f;
-                    SceneManager.LoadScene(SceneManager.GetActiveScene().name);
-                }
-
-                if (GUI.Button(new Rect(startX + (btnW + gap) * 2f, y + 154f, btnW, 48f), "MAIN MENU"))
-                {
-                    Time.timeScale = 1f;
-                    SceneManager.LoadScene("MainMenu");
+                    _lastVictoryMousePos = Event.current.mousePosition;
+                    mouseMoved = true;
                 }
             }
-            else
+
+            _victorySelectedIndex = Mathf.Clamp(_victorySelectedIndex, 0, btnCount - 1);
+
+            for (int i = 0; i < btnCount; i++)
             {
-                if (GUI.Button(new Rect(x + 58f, y + 154f, 195f, 48f), "MAIN LAGI"))
+                Rect btnRect = new Rect(startX + (btnW + gap) * i, btnY, btnW, btnH);
+                if (mouseMoved && btnRect.Contains(Event.current.mousePosition))
                 {
-                    Time.timeScale = 1f;
-                    SceneManager.LoadScene(SceneManager.GetActiveScene().name);
+                    _victorySelectedIndex = i;
                 }
 
-                if (GUI.Button(new Rect(x + w - 253f, y + 154f, 195f, 48f), "MAIN MENU"))
+                if (DrawVictoryButton(btnRect, labels[i], _victorySelectedIndex == i))
                 {
-                    Time.timeScale = 1f;
-                    SceneManager.LoadScene("MainMenu");
+                    ExecuteVictoryAction(i, hasNextLevel);
+                    return;
                 }
             }
+
+            GUIStyle hintStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 12,
+                normal = { textColor = new Color(0.62f, 0.86f, 0.68f, 0.9f) }
+            };
+            GUI.color = Color.white;
+            GUI.Label(new Rect(x + 16f, y + 224f, w - 32f, 24f), "D-Pad / Analog Kiri / A-D: Pilih   |   Silang (A) / Enter: Konfirmasi", hintStyle);
+        }
+
+        private static bool DrawVictoryButton(Rect rect, string text, bool isSelected)
+        {
+            Color fillCol = isSelected
+                ? new Color(0.11f, 0.34f, 0.19f, 0.98f)
+                : new Color(0.13f, 0.15f, 0.14f, 0.94f);
+            Color borderCol = isSelected
+                ? new Color(0.28f, 1.0f, 0.50f, 1f)
+                : new Color(0.45f, 0.52f, 0.48f, 0.45f);
+            float borderThickness = isSelected ? 2.5f : 1f;
+
+            GUI.color = fillCol;
+            GUI.DrawTexture(rect, Texture2D.whiteTexture);
+
+            GUI.color = borderCol;
+            GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, borderThickness), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(rect.x, rect.yMax - borderThickness, rect.width, borderThickness), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(rect.x, rect.y, borderThickness, rect.height), Texture2D.whiteTexture);
+            GUI.DrawTexture(new Rect(rect.xMax - borderThickness, rect.y, borderThickness, rect.height), Texture2D.whiteTexture);
+
+            GUIStyle btnStyle = new GUIStyle(GUI.skin.button)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = isSelected ? 16 : 15,
+                fontStyle = isSelected ? FontStyle.Bold : FontStyle.Normal
+            };
+            btnStyle.normal.background = null;
+            btnStyle.hover.background = null;
+            btnStyle.active.background = null;
+            Color txtCol = isSelected ? Color.white : new Color(0.84f, 0.88f, 0.85f, 1f);
+            btnStyle.normal.textColor = txtCol;
+            btnStyle.hover.textColor = Color.white;
+            btnStyle.active.textColor = Color.white;
+
+            GUI.color = Color.white;
+            return GUI.Button(rect, text, btnStyle);
         }
 
         private void DrawEcholocationIndicatorBar()

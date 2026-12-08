@@ -1,11 +1,12 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
 using UnityEngine.Animations;
 using UnityEngine.Playables;
 
 namespace EcholocationGame
 {
-    [RequireComponent(typeof(CharacterController))]
+    [RequireComponent(typeof(NavMeshAgent))]
     public class EcholocationEnemy : MonoBehaviour
     {
         public enum EnemyState
@@ -52,6 +53,7 @@ namespace EcholocationGame
             new Vector3( 0f, 1.1f, 3f)
         };
 
+        private NavMeshAgent _agent;
         private CharacterController _controller;
         private Vector3 _spawnPosition;
         private int _currentPatrolIndex = 0;
@@ -59,6 +61,8 @@ namespace EcholocationGame
         private float _stepDistanceAccum = 0f;
         private float _verticalVelocity = 0f;
         private float _animTime = 0f;
+        private Vector3 _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
+        private float _patrolStuckTimer = 0f;
 
         // Visual body parts & Wolf animation graph
         private Transform _visualRoot;
@@ -93,10 +97,72 @@ namespace EcholocationGame
 
         private void Awake()
         {
-            _controller = GetComponent<CharacterController>();
+            InitializeNavMeshAgent();
             _spawnPosition = transform.position;
             LoadWolfAssetsInEditor();
             BuildRedOutlinedMonsterVisuals();
+        }
+
+        private void InitializeNavMeshAgent()
+        {
+            _agent = GetComponent<NavMeshAgent>();
+            if (_agent == null)
+            {
+                _agent = gameObject.AddComponent<NavMeshAgent>();
+            }
+            _agent.agentTypeID = 0;
+            _agent.radius = 0.42f;
+            _agent.height = 1.9f;
+            _agent.baseOffset = 0f;
+            _agent.speed = patrolSpeed;
+            _agent.angularSpeed = Mathf.Max(360f, rotationSpeed * 65f);
+            _agent.acceleration = 28f;
+            _agent.stoppingDistance = 0.25f;
+            _agent.autoBraking = false;
+            _agent.obstacleAvoidanceType = ObstacleAvoidanceType.HighQualityObstacleAvoidance;
+            _agent.updatePosition = true;
+            _agent.updateRotation = true;
+
+            _controller = GetComponent<CharacterController>();
+            if (_controller != null)
+            {
+                _controller.enabled = false;
+            }
+        }
+
+        private bool UsesGroundNavPivot()
+        {
+            return _agent != null || GetComponent<NavMeshAgent>() != null;
+        }
+
+        private bool EnsureAgentOnNavMesh(Vector3 preferredPos)
+        {
+            if (_agent == null) InitializeNavMeshAgent();
+            if (_agent == null || !_agent.enabled) return false;
+            if (_agent.isOnNavMesh) return true;
+
+            if (NavMesh.SamplePosition(preferredPos, out NavMeshHit hit, 6.0f, NavMesh.AllAreas))
+            {
+                _agent.enabled = false;
+                transform.position = hit.position;
+                _agent.enabled = true;
+                if (_agent.isOnNavMesh)
+                {
+                    _agent.Warp(hit.position);
+                }
+                return _agent.isOnNavMesh;
+            }
+            return false;
+        }
+
+        private Vector3 GetFootWorldPosition()
+        {
+            if (UsesGroundNavPivot())
+            {
+                return transform.position + Vector3.up * 0.06f;
+            }
+            float offset = _controller != null ? (_controller.center.y - _controller.height * 0.5f) : -1.0f;
+            return new Vector3(transform.position.x, transform.position.y + offset + 0.06f, transform.position.z);
         }
 
         public void LoadWolfAssetsInEditor()
@@ -128,17 +194,41 @@ namespace EcholocationGame
 
         public void ConfigureForLevel(Vector3 spawnPos, Vector3[] newPatrolPoints)
         {
-            _spawnPosition = spawnPos;
+            Vector3 resolvedSpawn = new Vector3(spawnPos.x, 0.05f, spawnPos.z);
+            if (NavMesh.SamplePosition(spawnPos, out NavMeshHit hit, 5.0f, NavMesh.AllAreas))
+            {
+                resolvedSpawn = hit.position;
+            }
+
+            _spawnPosition = resolvedSpawn;
             patrolPoints = newPatrolPoints;
             _currentPatrolIndex = 0;
             currentState = EnemyState.Patrol;
             _searchTimer = 0f;
             _stepDistanceAccum = 0f;
+            _patrolStuckTimer = 0f;
+            _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
 
-            if (_controller != null) _controller.enabled = false;
-            transform.position = spawnPos;
-            transform.rotation = Quaternion.Euler(0f, 180f, 0f);
-            if (_controller != null) _controller.enabled = true;
+            if (_agent == null) InitializeNavMeshAgent();
+            if (_agent != null)
+            {
+                _agent.enabled = false;
+                transform.position = _spawnPosition;
+                transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+                _agent.enabled = true;
+                if (EnsureAgentOnNavMesh(_spawnPosition))
+                {
+                    _agent.Warp(_spawnPosition);
+                    _agent.ResetPath();
+                }
+            }
+            else
+            {
+                if (_controller != null) _controller.enabled = false;
+                transform.position = _spawnPosition;
+                transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+                if (_controller != null) _controller.enabled = true;
+            }
         }
 
         private void OnEnable()
@@ -151,13 +241,14 @@ namespace EcholocationGame
 
         private void Start()
         {
+            EnsureAgentOnNavMesh(_spawnPosition);
+
             if (EcholocationManager.Instance != null)
             {
                 EcholocationManager.Instance.OnPlayerEcholocationEmitted -= HandleEcholocationDetected;
                 EcholocationManager.Instance.OnPlayerEcholocationEmitted += HandleEcholocationDetected;
 
-                Vector3 footPos = new Vector3(transform.position.x, transform.position.y - (_controller.height * 0.5f) + 0.06f, transform.position.z);
-                EcholocationManager.Instance.EmitMonsterFootstepPulse(footPos, false);
+                EcholocationManager.Instance.EmitMonsterFootstepPulse(GetFootWorldPosition(), false);
             }
         }
 
@@ -180,15 +271,32 @@ namespace EcholocationGame
         /// </summary>
         private void HandleEcholocationDetected(Vector3 echoOrigin, float echoRadius, float indicatorNormalized)
         {
-            targetEchoPosition = new Vector3(echoOrigin.x, transform.position.y, echoOrigin.z);
+            if (NavMesh.SamplePosition(echoOrigin, out NavMeshHit hit, 6.0f, NavMesh.AllAreas))
+            {
+                targetEchoPosition = hit.position;
+            }
+            else
+            {
+                targetEchoPosition = new Vector3(echoOrigin.x, transform.position.y, echoOrigin.z);
+            }
+
             currentState = EnemyState.ApproachingEcholocation;
             _searchTimer = Mathf.Lerp(2.5f, 5.5f, indicatorNormalized);
+            _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
         }
 
         private void Update()
         {
             if (!Application.isPlaying) return;
-            if (EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached) return;
+            if (EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached)
+            {
+                if (_agent != null && _agent.enabled && _agent.isOnNavMesh && !_agent.isStopped)
+                {
+                    _agent.isStopped = true;
+                    _agent.ResetPath();
+                }
+                return;
+            }
 
             float dt = Time.deltaTime;
             float indicator01 = EcholocationManager.Instance != null ? EcholocationManager.Instance.IndicatorNormalized : 0f;
@@ -199,31 +307,92 @@ namespace EcholocationGame
             {
                 currentState = EnemyState.Patrol;
                 _searchTimer = 0f;
+                _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
             }
 
-            // Update state machine berdasarkan lokasi echolocation & level Indicator Bar
-            Vector3 desiredTarget = transform.position;
-            float moveSpeed = patrolSpeed;
+            float animMoveSpeed = 0f;
+            if (EnsureAgentOnNavMesh(transform.position))
+            {
+                animMoveSpeed = UpdateNavMeshBehavior(indicator01, dt);
+            }
+            else
+            {
+                // Fallback jika scene dibuka tanpa NavMesh
+                Vector3 desiredTarget = transform.position;
+                float moveSpeed = patrolSpeed;
+                if (currentState == EnemyState.ApproachingEcholocation)
+                {
+                    desiredTarget = targetEchoPosition;
+                    moveSpeed = Mathf.Lerp(baseInvestigateSpeed, maxChaseSpeed, indicator01);
+                    if (Vector2.Distance(new Vector2(transform.position.x, transform.position.z), new Vector2(targetEchoPosition.x, targetEchoPosition.z)) < 1.15f)
+                        currentState = EnemyState.SearchingLastEcho;
+                }
+                else if (currentState == EnemyState.SearchingLastEcho)
+                {
+                    _searchTimer -= dt;
+                    moveSpeed = 0f;
+                    transform.Rotate(Vector3.up * (Mathf.Sin(Time.time * 3.5f) * 65f * dt));
+                    if (_searchTimer <= 0f) currentState = EnemyState.Patrol;
+                }
+                else if (patrolPoints != null && patrolPoints.Length > 0)
+                {
+                    desiredTarget = patrolPoints[_currentPatrolIndex];
+                    if (Vector2.Distance(new Vector2(transform.position.x, transform.position.z), new Vector2(desiredTarget.x, desiredTarget.z)) < 1.4f)
+                    {
+                        _currentPatrolIndex = (_currentPatrolIndex + 1) % patrolPoints.Length;
+                        desiredTarget = patrolPoints[_currentPatrolIndex];
+                    }
+                }
+                MoveTowardsTargetWithSteering(desiredTarget, moveSpeed, dt);
+                animMoveSpeed = moveSpeed;
+            }
 
+            // Animasi badan & kekuatan Outliner Merah
+            UpdateMonsterAnimationAndRedOutline(animMoveSpeed, indicator01, dt);
+
+            // Cek apakah Monster menyentuh Player
+            CheckPlayerCatch();
+        }
+
+        private float UpdateNavMeshBehavior(float indicator01, float dt)
+        {
             if (currentState == EnemyState.ApproachingEcholocation)
             {
-                desiredTarget = targetEchoPosition;
-                // Semakin tinggi Indicator Bar, semakin cepat Monster mengejar titik echolocation tersebut
-                moveSpeed = Mathf.Lerp(baseInvestigateSpeed, maxChaseSpeed, indicator01);
+                float chaseSpeed = Mathf.Lerp(baseInvestigateSpeed, maxChaseSpeed, indicator01);
+                _agent.isStopped = false;
+                _agent.autoBraking = true;
+                _agent.speed = chaseSpeed;
 
-                float distToEcho = Vector2.Distance(
+                if ((targetEchoPosition - _lastNavDestination).sqrMagnitude > 0.04f || (!_agent.hasPath && !_agent.pathPending))
+                {
+                    _lastNavDestination = targetEchoPosition;
+                    _agent.SetDestination(targetEchoPosition);
+                }
+
+                float distToEchoXZ = Vector2.Distance(
                     new Vector2(transform.position.x, transform.position.z),
                     new Vector2(targetEchoPosition.x, targetEchoPosition.z));
 
-                if (distToEcho < 1.15f)
+                bool reachedEcho = (!_agent.pathPending && _agent.hasPath &&
+                    (_agent.remainingDistance <= 1.15f || (_agent.pathStatus == NavMeshPathStatus.PathPartial && _agent.remainingDistance <= 0.65f)))
+                    || distToEchoXZ < 1.0f;
+
+                if (reachedEcho)
                 {
                     currentState = EnemyState.SearchingLastEcho;
+                    _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
                 }
             }
             else if (currentState == EnemyState.SearchingLastEcho)
             {
                 _searchTimer -= dt;
-                moveSpeed = 0f;
+                if (!_agent.isStopped || _agent.hasPath)
+                {
+                    _agent.isStopped = true;
+                    _agent.ResetPath();
+                }
+                _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
+
                 // Tengok kanan-kiri mencari sumber suara di titik echolocation terakhir
                 transform.Rotate(Vector3.up * (Mathf.Sin(Time.time * 3.5f) * 65f * dt));
 
@@ -234,39 +403,81 @@ namespace EcholocationGame
             }
             else
             {
-                // Patroli normal saat tidak ada echolocation besar
+                _agent.isStopped = false;
+                _agent.autoBraking = false;
+                _agent.speed = patrolSpeed;
+
                 if (patrolPoints != null && patrolPoints.Length > 0)
                 {
-                    desiredTarget = patrolPoints[_currentPatrolIndex];
-                    float dist = Vector2.Distance(
-                        new Vector2(transform.position.x, transform.position.z),
-                        new Vector2(desiredTarget.x, desiredTarget.z));
-
-                    if (dist < 1.4f)
+                    Vector3 rawPatrol = patrolPoints[_currentPatrolIndex];
+                    Vector3 navPatrol = rawPatrol;
+                    if (NavMesh.SamplePosition(rawPatrol, out NavMeshHit pHit, 4.0f, NavMesh.AllAreas))
                     {
+                        navPatrol = pHit.position;
+                    }
+
+                    if ((navPatrol - _lastNavDestination).sqrMagnitude > 0.09f || (!_agent.hasPath && !_agent.pathPending))
+                    {
+                        _lastNavDestination = navPatrol;
+                        _agent.SetDestination(navPatrol);
+                    }
+
+                    if (!_agent.pathPending && _agent.velocity.sqrMagnitude < 0.04f)
+                    {
+                        _patrolStuckTimer += dt;
+                    }
+                    else
+                    {
+                        _patrolStuckTimer = 0f;
+                    }
+
+                    bool reachedWaypoint = (!_agent.pathPending && _agent.hasPath && _agent.remainingDistance <= 1.25f)
+                        || _agent.pathStatus == NavMeshPathStatus.PathInvalid
+                        || _patrolStuckTimer > 1.8f;
+
+                    if (reachedWaypoint)
+                    {
+                        _patrolStuckTimer = 0f;
                         _currentPatrolIndex = (_currentPatrolIndex + 1) % patrolPoints.Length;
-                        desiredTarget = patrolPoints[_currentPatrolIndex];
+                        _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
                     }
                 }
             }
 
-            // Gerakkan Monster dengan steering penghindar rintangan
-            MoveTowardsTargetWithSteering(desiredTarget, moveSpeed, dt);
+            float actualSpeed = _agent.velocity.magnitude;
+            float stepDist = actualSpeed * dt;
+            if (stepDist > 0.001f)
+            {
+                _stepDistanceAccum += stepDist;
+                float stepInterval = currentState == EnemyState.ApproachingEcholocation ? 1.45f : 1.9f;
+                if (_stepDistanceAccum >= stepInterval)
+                {
+                    _stepDistanceAccum -= stepInterval;
+                    if (EcholocationManager.Instance != null)
+                    {
+                        EcholocationManager.Instance.EmitMonsterFootstepPulse(GetFootWorldPosition(), currentState == EnemyState.ApproachingEcholocation);
+                    }
+                }
+            }
 
-            // Animasi badan & kekuatan Outliner Merah
-            UpdateMonsterAnimationAndRedOutline(moveSpeed, indicator01, dt);
-
-            // Cek apakah Monster menyentuh Player
-            CheckPlayerCatch();
+            return actualSpeed;
         }
 
         private void MoveTowardsTargetWithSteering(Vector3 targetPos, float speed, float dt)
         {
-            if (_controller.isGrounded && _verticalVelocity < 0f)
+            bool useCC = _controller != null && _controller.enabled;
+            if (useCC)
             {
-                _verticalVelocity = -2f;
+                if (_controller.isGrounded && _verticalVelocity < 0f)
+                {
+                    _verticalVelocity = -2f;
+                }
+                _verticalVelocity += gravity * dt;
             }
-            _verticalVelocity += gravity * dt;
+            else
+            {
+                _verticalVelocity = 0f;
+            }
 
             Vector3 horizMove = Vector3.zero;
             if (speed > 0.05f)
@@ -287,11 +498,18 @@ namespace EcholocationGame
             }
 
             Vector3 before = transform.position;
-            _controller.Move((horizMove + Vector3.up * _verticalVelocity) * dt);
+            if (useCC)
+            {
+                _controller.Move((horizMove + Vector3.up * _verticalVelocity) * dt);
+            }
+            else
+            {
+                transform.position += horizMove * dt;
+            }
             Vector3 after = transform.position;
 
             float stepDist = Vector2.Distance(new Vector2(before.x, before.z), new Vector2(after.x, after.z));
-            if (_controller.isGrounded && stepDist > 0.001f)
+            if ((!useCC || _controller.isGrounded) && stepDist > 0.001f)
             {
                 _stepDistanceAccum += stepDist;
                 float stepInterval = currentState == EnemyState.ApproachingEcholocation ? 1.45f : 1.9f;
@@ -300,8 +518,7 @@ namespace EcholocationGame
                     _stepDistanceAccum -= stepInterval;
                     if (EcholocationManager.Instance != null)
                     {
-                        Vector3 footPos = new Vector3(transform.position.x, transform.position.y - (_controller.height * 0.5f) + 0.06f, transform.position.z);
-                        EcholocationManager.Instance.EmitMonsterFootstepPulse(footPos, currentState == EnemyState.ApproachingEcholocation);
+                        EcholocationManager.Instance.EmitMonsterFootstepPulse(GetFootWorldPosition(), currentState == EnemyState.ApproachingEcholocation);
                     }
                 }
             }
@@ -456,8 +673,13 @@ namespace EcholocationGame
             EcholocationPlayerController player = FindFirstObjectByType<EcholocationPlayerController>();
             if (player == null) return;
 
-            float distToPlayer = Vector3.Distance(transform.position, player.transform.position);
-            if (distToPlayer < 1.35f)
+            float horizDist = Vector2.Distance(
+                new Vector2(transform.position.x, transform.position.z),
+                new Vector2(player.transform.position.x, player.transform.position.z));
+            float monsterCenterY = UsesGroundNavPivot() ? (transform.position.y + 0.9f) : transform.position.y;
+            float vertDist = Mathf.Abs(monsterCenterY - player.transform.position.y);
+
+            if (horizDist < 1.25f && vertDist < 1.85f)
             {
                 LastCatchTime = Time.time;
 
@@ -470,9 +692,26 @@ namespace EcholocationGame
                 if (playerCC != null) playerCC.enabled = true;
                 player.ResetGroundingState();
 
-                _controller.enabled = false;
-                transform.position = _spawnPosition;
-                _controller.enabled = true;
+                _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
+                if (_agent != null && _agent.enabled)
+                {
+                    if (_agent.isOnNavMesh)
+                    {
+                        _agent.Warp(_spawnPosition);
+                        _agent.ResetPath();
+                    }
+                    else
+                    {
+                        transform.position = _spawnPosition;
+                        EnsureAgentOnNavMesh(_spawnPosition);
+                    }
+                }
+                else
+                {
+                    if (_controller != null) _controller.enabled = false;
+                    transform.position = _spawnPosition;
+                    if (_controller != null) _controller.enabled = true;
+                }
 
                 currentState = EnemyState.Patrol;
                 if (EcholocationManager.Instance != null)
@@ -512,6 +751,11 @@ namespace EcholocationGame
             {
                 BuildWolfModelVisuals();
                 return;
+            }
+
+            if (UsesGroundNavPivot())
+            {
+                root.transform.localPosition = new Vector3(0f, 1.08f, 0f);
             }
 
             // Fallback prosedural jika model FBX belum terhubung
@@ -770,17 +1014,18 @@ namespace EcholocationGame
                 float scaleFactor = Mathf.Clamp(desiredWolfHeight / combinedWorldBounds.size.y, 0.5f, 4.0f);
                 wolfObj.transform.localScale = Vector3.one * scaleFactor;
 
-                // Hitung jarak dasar kaki setelah diskalakan agar menapak lantai (-height * 0.5 + center.y)
-                float footWorldY = transform.position.y + (_controller != null ? (_controller.center.y - _controller.height * 0.5f) : -1.0f);
+                // Hitung jarak dasar kaki setelah diskalakan agar menapak lantai NavMesh (0f) atau kapsul
+                float targetMinYLocal = UsesGroundNavPivot()
+                    ? 0f
+                    : (_controller != null ? (_controller.center.y - _controller.height * 0.5f) : -1.0f);
                 float currentMinYLocal = _visualRoot.InverseTransformPoint(new Vector3(0f, combinedWorldBounds.min.y, 0f)).y;
-                float targetMinYLocal = footWorldY - transform.position.y;
                 float offsetY = targetMinYLocal - currentMinYLocal * scaleFactor;
                 wolfObj.transform.localPosition = new Vector3(0f, offsetY, 0f);
             }
             else
             {
                 wolfObj.transform.localScale = Vector3.one * 2.1f;
-                wolfObj.transform.localPosition = new Vector3(0f, -1.0f, 0f);
+                wolfObj.transform.localPosition = new Vector3(0f, UsesGroundNavPivot() ? 0f : -1.0f, 0f);
             }
 
             if (Application.isPlaying)

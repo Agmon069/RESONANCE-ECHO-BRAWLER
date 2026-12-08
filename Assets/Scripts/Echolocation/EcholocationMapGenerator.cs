@@ -1,4 +1,6 @@
 using UnityEngine;
+using UnityEngine.AI;
+using Unity.AI.Navigation;
 
 namespace EcholocationGame
 {
@@ -23,8 +25,8 @@ namespace EcholocationGame
         {
             return level switch
             {
-                2 => new Vector3(5.5f, 1.05f, 9.5f),
-                _ => new Vector3(0f, 1.05f, 8.5f)
+                2 => new Vector3(5.5f, 0.05f, 9.5f),
+                _ => new Vector3(0f, 0.05f, 8.5f)
             };
         }
 
@@ -34,34 +36,34 @@ namespace EcholocationGame
             {
                 return new Vector3[]
                 {
-                    new Vector3(-8.5f, 1.05f, 2.0f),
-                    new Vector3( 0.0f, 1.05f, 6.0f),
-                    new Vector3( 9.0f, 1.05f, 12.0f),
-                    new Vector3( 0.0f, 1.05f, 21.0f),
-                    new Vector3(-9.5f, 1.05f, 18.0f)
+                    new Vector3(-8.5f, 0.05f, 2.0f),
+                    new Vector3( 0.0f, 0.05f, 6.0f),
+                    new Vector3( 8.0f, 0.05f, 13.5f),
+                    new Vector3( 0.0f, 0.05f, 22.5f),
+                    new Vector3(-9.5f, 0.05f, 18.0f)
                 };
             }
 
             return new Vector3[]
             {
-                new Vector3(-9.0f, 1.05f, 4.0f),
-                new Vector3( 9.0f, 1.05f, 4.0f),
-                new Vector3(10.5f, 1.05f, 21.0f),
-                new Vector3(-8.5f, 1.05f, 22.0f),
-                new Vector3(-13.5f, 1.05f, 14.5f)
+                new Vector3(-9.0f, 0.05f, 4.0f),
+                new Vector3( 9.0f, 0.05f, 4.0f),
+                new Vector3(10.5f, 0.05f, 21.0f),
+                new Vector3(-9.2f, 0.05f, 22.0f),
+                new Vector3(-13.5f, 0.05f, 14.5f)
             };
         }
 
         public static Vector3 GetSpiderSpawnPosition(int level)
         {
             return level == 2
-                ? new Vector3(-16.6f, 2.35f, 2.0f)
-                : new Vector3(18.6f, 2.40f, 6.0f);
+                ? new Vector3(-13.5f, 0.05f, 4.0f)
+                : new Vector3(17.2f, 0.05f, 8.0f);
         }
 
         public static Vector3 GetSpiderInitialNormal(int level)
         {
-            return level == 2 ? Vector3.right : Vector3.left;
+            return Vector3.up;
         }
 
         public static Vector3[] GetSpiderPatrolPoints(int level)
@@ -70,21 +72,21 @@ namespace EcholocationGame
             {
                 return new Vector3[]
                 {
-                    new Vector3(-16.6f, 2.45f, 2.0f),
-                    new Vector3(-16.6f, 2.75f, 15.0f),
-                    new Vector3(-16.6f, 2.60f, 24.5f),
-                    new Vector3(-9.5f,  2.40f, 15.0f),
-                    new Vector3(-16.6f, 2.30f, -2.5f)
+                    new Vector3(-15.0f, 0.05f, 2.0f),
+                    new Vector3(-15.0f, 0.05f, 15.0f),
+                    new Vector3(-13.0f, 0.05f, 24.0f),
+                    new Vector3( -6.5f, 0.05f, 18.0f),
+                    new Vector3(-13.5f, 0.05f, 4.0f)
                 };
             }
 
             return new Vector3[]
             {
-                new Vector3(18.6f, 2.40f, 6.0f),
-                new Vector3(18.6f, 2.75f, 20.0f),
-                new Vector3(18.6f, 2.60f, 28.0f),
-                new Vector3( 0.0f, 2.50f, 17.2f),
-                new Vector3( 7.8f, 2.35f, -3.5f)
+                new Vector3(17.2f, 0.05f,  8.0f),
+                new Vector3(17.2f, 0.05f, 22.0f),
+                new Vector3(11.0f, 0.05f, 25.0f),
+                new Vector3( 6.0f, 0.05f, 12.0f),
+                new Vector3(16.8f, 0.05f, -5.0f)
             };
         }
 
@@ -101,18 +103,29 @@ namespace EcholocationGame
         {
             if (mapRoot != null)
             {
-                if (Application.isPlaying) Destroy(mapRoot.gameObject);
-                else DestroyImmediate(mapRoot.gameObject);
+                DestroyMapRootSafe(mapRoot.gameObject);
+                mapRoot = null;
             }
 
             GameObject existing = GameObject.Find("EcholocationMap_Root");
             if (existing != null)
             {
-                if (Application.isPlaying) Destroy(existing);
-                else DestroyImmediate(existing);
+                DestroyMapRootSafe(existing);
             }
 
             BuildPrimitiveMap();
+        }
+
+        private static void DestroyMapRootSafe(GameObject rootObj)
+        {
+            if (rootObj == null) return;
+            NavMeshSurface surface = rootObj.GetComponent<NavMeshSurface>();
+            if (surface != null)
+            {
+                surface.RemoveData();
+            }
+            if (Application.isPlaying) Destroy(rootObj);
+            else DestroyImmediate(rootObj);
         }
 
         public void EnsureCompleteSceneSetup()
@@ -143,8 +156,7 @@ namespace EcholocationGame
             {
                 if (mapRoot != null)
                 {
-                    if (Application.isPlaying) Destroy(mapRoot.gameObject);
-                    else DestroyImmediate(mapRoot.gameObject);
+                    DestroyMapRootSafe(mapRoot.gameObject);
                     mapRoot = null;
                 }
                 BuildPrimitiveMapForLevel(activeLevel);
@@ -157,20 +169,37 @@ namespace EcholocationGame
                 {
                     s.ApplySetup();
                 }
+
+                NavMeshSurface navSurface = mapRoot.GetComponent<NavMeshSurface>();
+                if (navSurface == null || navSurface.navMeshData == null)
+                {
+                    BuildArenaNavMesh();
+                }
             }
 
-            // 3. Ensure Player exists & placed at active level spawn
+            // 3. Ensure Arena Pickups, Key (Level 3), & Exit Door + NavMesh exist before Enemies
+            EnsurePickupsAndGoalSetup();
+            EnsureNavMeshBuilt();
+
+            // 4. Ensure Player exists & placed at active level spawn
             EnsurePlayerSetup();
 
-            // 4. Ensure Monster (Wolf & Wall-Crawling Spider) match level rule
+            // 5. Ensure Monster (Wolf & Wall-Crawling Spider) match level rule
             EnsureEnemySetup();
             EnsureSpiderSetup();
 
-            // 5. Ensure Pause Menu exists in Gameplay Scene
+            // 6. Ensure Pause Menu exists in Gameplay Scene
             EnsurePauseMenuSetup();
+        }
 
-            // 6. Ensure Arena Pickups, Key (Level 3), & Exit Door exist
-            EnsurePickupsAndGoalSetup();
+        private void EnsureNavMeshBuilt()
+        {
+            if (mapRoot == null) return;
+            NavMeshSurface navSurface = mapRoot.GetComponent<NavMeshSurface>();
+            if (navSurface == null || navSurface.navMeshData == null)
+            {
+                BuildArenaNavMesh();
+            }
         }
 
         public void EnsurePauseMenuSetup()
@@ -191,49 +220,64 @@ namespace EcholocationGame
             bool shouldHaveEnemy = !Application.isPlaying || ResonanceEchoSettings.LevelHasEnemy;
 
             EcholocationEnemy enemy = FindFirstObjectByType<EcholocationEnemy>(FindObjectsInactive.Include);
-            if (enemy != null)
-            {
-                enemy.gameObject.SetActive(shouldHaveEnemy);
-                if (shouldHaveEnemy)
-                {
-                    if (Application.isPlaying)
-                    {
-                        enemy.ConfigureForLevel(GetEnemySpawnPosition(activeLevel), GetEnemyPatrolPoints(activeLevel));
-                    }
-                    enemy.BuildRedOutlinedMonsterVisuals();
-                }
-                return;
-            }
-
-            if (!shouldHaveEnemy) return;
-
-            GameObject enemyObj = GameObject.Find("EcholocationEnemy_Red");
-            if (enemyObj == null)
-            {
-                enemyObj = new GameObject("EcholocationEnemy_Red");
-                enemyObj.transform.position = GetEnemySpawnPosition(activeLevel);
-                enemyObj.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
-            }
-
-            CharacterController cc = enemyObj.GetComponent<CharacterController>();
-            if (cc == null)
-            {
-                cc = enemyObj.AddComponent<CharacterController>();
-                cc.height = 2.1f;
-                cc.radius = 0.42f;
-                cc.center = new Vector3(0f, 0.05f, 0f);
-            }
-
-            enemy = enemyObj.GetComponent<EcholocationEnemy>();
             if (enemy == null)
             {
-                enemy = enemyObj.AddComponent<EcholocationEnemy>();
+                if (!shouldHaveEnemy) return;
+
+                GameObject enemyObj = GameObject.Find("EcholocationEnemy_Red");
+                if (enemyObj == null)
+                {
+                    enemyObj = new GameObject("EcholocationEnemy_Red");
+                    enemyObj.transform.position = GetEnemySpawnPosition(activeLevel);
+                    enemyObj.transform.rotation = Quaternion.Euler(0f, 180f, 0f);
+                }
+
+                enemy = enemyObj.GetComponent<EcholocationEnemy>();
+                if (enemy == null)
+                {
+                    enemy = enemyObj.AddComponent<EcholocationEnemy>();
+                }
             }
+
+            enemy.gameObject.SetActive(shouldHaveEnemy);
+            if (!shouldHaveEnemy) return;
+
+            ConfigureEnemyNavAgent(enemy.gameObject);
             if (Application.isPlaying)
             {
                 enemy.ConfigureForLevel(GetEnemySpawnPosition(activeLevel), GetEnemyPatrolPoints(activeLevel));
             }
+            else if (enemy.transform.position.y > 0.4f)
+            {
+                Vector3 editSpawn = GetEnemySpawnPosition(activeLevel);
+                if (NavMesh.SamplePosition(editSpawn, out NavMeshHit hit, 5f, NavMesh.AllAreas))
+                {
+                    editSpawn = hit.position;
+                }
+                enemy.transform.position = editSpawn;
+            }
             enemy.BuildRedOutlinedMonsterVisuals();
+        }
+
+        private static void ConfigureEnemyNavAgent(GameObject enemyObj)
+        {
+            if (enemyObj == null) return;
+
+            NavMeshAgent agent = enemyObj.GetComponent<NavMeshAgent>();
+            if (agent == null)
+            {
+                agent = enemyObj.AddComponent<NavMeshAgent>();
+            }
+            agent.agentTypeID = 0;
+            agent.radius = 0.42f;
+            agent.height = 1.9f;
+            agent.baseOffset = 0f;
+
+            CharacterController cc = enemyObj.GetComponent<CharacterController>();
+            if (cc != null)
+            {
+                cc.enabled = false;
+            }
         }
 
         public void EnsureSpiderSetup()
@@ -242,37 +286,29 @@ namespace EcholocationGame
             bool shouldHaveEnemy = !Application.isPlaying || ResonanceEchoSettings.LevelHasEnemy;
 
             EcholocationSpiderEnemy spider = FindFirstObjectByType<EcholocationSpiderEnemy>(FindObjectsInactive.Include);
-            if (spider != null)
-            {
-                spider.gameObject.SetActive(shouldHaveEnemy);
-                if (shouldHaveEnemy)
-                {
-                    if (Application.isPlaying)
-                    {
-                        spider.ConfigureForLevel(
-                            GetSpiderSpawnPosition(activeLevel),
-                            GetSpiderInitialNormal(activeLevel),
-                            GetSpiderPatrolPoints(activeLevel));
-                    }
-                    spider.BuildSpiderVisuals();
-                }
-                return;
-            }
-
-            if (!shouldHaveEnemy) return;
-
-            GameObject spiderObj = GameObject.Find("EcholocationSpider_Wall");
-            if (spiderObj == null)
-            {
-                spiderObj = new GameObject("EcholocationSpider_Wall");
-                spiderObj.transform.position = GetSpiderSpawnPosition(activeLevel);
-            }
-
-            spider = spiderObj.GetComponent<EcholocationSpiderEnemy>();
             if (spider == null)
             {
-                spider = spiderObj.AddComponent<EcholocationSpiderEnemy>();
+                if (!shouldHaveEnemy) return;
+
+                GameObject spiderObj = GameObject.Find("EcholocationSpider_Wall");
+                if (spiderObj == null)
+                {
+                    spiderObj = new GameObject("EcholocationSpider_Wall");
+                    spiderObj.transform.position = GetSpiderSpawnPosition(activeLevel);
+                    spiderObj.transform.rotation = Quaternion.identity;
+                }
+
+                spider = spiderObj.GetComponent<EcholocationSpiderEnemy>();
+                if (spider == null)
+                {
+                    spider = spiderObj.AddComponent<EcholocationSpiderEnemy>();
+                }
             }
+
+            spider.gameObject.SetActive(shouldHaveEnemy);
+            if (!shouldHaveEnemy) return;
+
+            ConfigureSpiderNavAgent(spider.gameObject);
             if (Application.isPlaying)
             {
                 spider.ConfigureForLevel(
@@ -280,7 +316,32 @@ namespace EcholocationGame
                     GetSpiderInitialNormal(activeLevel),
                     GetSpiderPatrolPoints(activeLevel));
             }
+            else if (spider.transform.position.y > 0.35f || Mathf.Abs(spider.transform.up.y - 1f) > 0.05f)
+            {
+                Vector3 editSpawn = GetSpiderSpawnPosition(activeLevel);
+                if (NavMesh.SamplePosition(editSpawn, out NavMeshHit hit, 5f, NavMesh.AllAreas))
+                {
+                    editSpawn = hit.position;
+                }
+                spider.transform.position = editSpawn;
+                spider.transform.rotation = Quaternion.identity;
+            }
             spider.BuildSpiderVisuals();
+        }
+
+        private static void ConfigureSpiderNavAgent(GameObject spiderObj)
+        {
+            if (spiderObj == null) return;
+
+            NavMeshAgent agent = spiderObj.GetComponent<NavMeshAgent>();
+            if (agent == null)
+            {
+                agent = spiderObj.AddComponent<NavMeshAgent>();
+            }
+            agent.agentTypeID = 0;
+            agent.radius = 0.48f;
+            agent.height = 1.2f;
+            agent.baseOffset = 0f;
         }
 
         public void EnsurePlayerSetup()
@@ -403,6 +464,30 @@ namespace EcholocationGame
             }
 
             EnsurePickupsAndGoalSetup();
+            BuildArenaNavMesh();
+        }
+
+        public void BuildArenaNavMesh()
+        {
+            if (mapRoot == null) return;
+
+            NavMeshSurface surface = mapRoot.GetComponent<NavMeshSurface>();
+            if (surface == null)
+            {
+                surface = mapRoot.gameObject.AddComponent<NavMeshSurface>();
+            }
+
+            surface.agentTypeID = 0;
+            surface.collectObjects = CollectObjects.Children;
+            surface.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
+            surface.defaultArea = 0;
+            surface.ignoreNavMeshAgent = true;
+            surface.ignoreNavMeshObstacle = true;
+            surface.overrideVoxelSize = true;
+            surface.voxelSize = 0.10f;
+
+            Physics.SyncTransforms();
+            surface.BuildNavMesh();
         }
 
         private static void CreateOuterRoom(Transform wallsGroup, float width, float minZ, float maxZ, float wallHeight)
@@ -528,6 +613,11 @@ namespace EcholocationGame
             Transform goalGroup = mapRoot.Find("05_Arena_Pickups_And_Goal");
             if (goalGroup != null)
             {
+                NavMeshModifier existingMod = goalGroup.GetComponent<NavMeshModifier>();
+                if (existingMod == null) existingMod = goalGroup.gameObject.AddComponent<NavMeshModifier>();
+                existingMod.ignoreFromBuild = true;
+                existingMod.applyToChildren = true;
+
                 Transform existingKey = goalGroup.Find("Kunci_Kuning");
                 if (existingKey != null)
                 {
@@ -544,6 +634,10 @@ namespace EcholocationGame
 
             goalGroup = new GameObject("05_Arena_Pickups_And_Goal").transform;
             goalGroup.SetParent(mapRoot, false);
+
+            NavMeshModifier goalMod = goalGroup.gameObject.AddComponent<NavMeshModifier>();
+            goalMod.ignoreFromBuild = true;
+            goalMod.applyToChildren = true;
 
             Vector3 doorPos;
             if (activeLevel == 1)

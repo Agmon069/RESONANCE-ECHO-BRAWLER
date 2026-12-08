@@ -1,10 +1,12 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.AI;
 using UnityEngine.Animations;
 using UnityEngine.Playables;
 
 namespace EcholocationGame
 {
+    [RequireComponent(typeof(NavMeshAgent))]
     public class EcholocationSpiderEnemy : MonoBehaviour
     {
         public enum SpiderState
@@ -18,15 +20,16 @@ namespace EcholocationGame
         public SpiderState currentState = SpiderState.WallPatrol;
         public Vector3 targetEchoPosition;
 
-        [Header("Kecepatan & Merangkak Dinding")]
+        [Header("Kecepatan & Navigasi Lantai NavMesh")]
         public float patrolSpeed = 2.6f;
         public float investigateSpeed = 4.2f;
         public float maxChaseSpeed = 6.2f;
         public float turnSpeed = 9.0f;
-        public float surfaceOffset = 0.24f;
-        public float wallProbeDistance = 1.6f;
-        public float wallStickDistance = 1.9f;
-        public float fallGravity = 16.0f;
+        public float groundClearance = 0.05f;
+        [HideInInspector] public float surfaceOffset = 0.05f;
+        [HideInInspector] public float wallProbeDistance = 1.6f;
+        [HideInInspector] public float wallStickDistance = 1.9f;
+        [HideInInspector] public float fallGravity = 16.0f;
 
         [Header("Visibility & Outliner")]
         public bool visibleOnlyWhenScannedByPlayer = true;
@@ -42,27 +45,28 @@ namespace EcholocationGame
         public AnimationClip attackClip;
         public float desiredSpiderSpan = 1.55f;
 
-        [Header("Wall Patrol Points (Dinding & Lantai)")]
+        [Header("Floor Patrol Points (NavMesh)")]
         public Vector3[] wallPatrolPoints = new Vector3[]
         {
-            new Vector3(-16.6f, 2.5f, 2.0f),
-            new Vector3(-16.6f, 2.8f, 14.0f),
-            new Vector3(-9.2f,  2.4f, 14.0f),
-            new Vector3( 9.2f,  2.6f, 10.0f),
-            new Vector3(16.6f,  2.5f, 4.0f)
+            new Vector3(-15.0f, 0.05f, 2.0f),
+            new Vector3(-15.0f, 0.05f, 15.0f),
+            new Vector3(-13.0f, 0.05f, 24.0f),
+            new Vector3( -6.5f, 0.05f, 18.0f),
+            new Vector3(-13.5f, 0.05f, 4.0f)
         };
 
+        private NavMeshAgent _agent;
         private Vector3 _spawnPosition;
-        private Vector3 _spawnNormal = Vector3.right;
-        private Vector3 _surfaceNormal = Vector3.right;
         private int _currentPatrolIndex = 0;
         private float _searchTimer = 0f;
         private float _stepAccum = 0f;
-        private float _fallSpeed = 0f;
-        private bool _isGroundedOnSurface = true;
         private float _proceduralLegTimer = 0f;
+        private Vector3 _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
+        private float _patrolStuckTimer = 0f;
 
         private Transform _visualRoot;
+        private Transform _pivotTransform;
+        private bool _calibratedFloorHeight = false;
         private SphereCollider _bodyCollider;
         private Animator _spiderAnimator;
         private PlayableGraph _playableGraph;
@@ -84,9 +88,51 @@ namespace EcholocationGame
         private void Awake()
         {
             _spawnPosition = transform.position;
+            InitializeNavMeshAgent();
             EnsureCollider();
             LoadSpiderAssetsInEditor();
             BuildSpiderVisuals();
+        }
+
+        private void InitializeNavMeshAgent()
+        {
+            _agent = GetComponent<NavMeshAgent>();
+            if (_agent == null)
+            {
+                _agent = gameObject.AddComponent<NavMeshAgent>();
+            }
+            _agent.agentTypeID = 0;
+            _agent.radius = 0.48f;
+            _agent.height = 1.2f;
+            _agent.baseOffset = 0f;
+            _agent.speed = patrolSpeed;
+            _agent.angularSpeed = Mathf.Max(380f, turnSpeed * 60f);
+            _agent.acceleration = 26f;
+            _agent.stoppingDistance = 0.25f;
+            _agent.autoBraking = false;
+            _agent.obstacleAvoidanceType = ObstacleAvoidanceType.HighQualityObstacleAvoidance;
+            _agent.updatePosition = true;
+            _agent.updateRotation = true;
+        }
+
+        private bool EnsureAgentOnNavMesh(Vector3 preferredPos)
+        {
+            if (_agent == null) InitializeNavMeshAgent();
+            if (_agent == null || !_agent.enabled) return false;
+            if (_agent.isOnNavMesh) return true;
+
+            if (NavMesh.SamplePosition(preferredPos, out NavMeshHit hit, 6.0f, NavMesh.AllAreas))
+            {
+                _agent.enabled = false;
+                transform.position = hit.position;
+                _agent.enabled = true;
+                if (_agent.isOnNavMesh)
+                {
+                    _agent.Warp(hit.position);
+                }
+                return _agent.isOnNavMesh;
+            }
+            return false;
         }
 
         private void OnEnable()
@@ -100,11 +146,13 @@ namespace EcholocationGame
 
         private void Start()
         {
+            EnsureAgentOnNavMesh(_spawnPosition);
+
             if (EcholocationManager.Instance != null)
             {
                 EcholocationManager.Instance.OnPlayerEcholocationEmitted -= HandleEcholocationDetected;
                 EcholocationManager.Instance.OnPlayerEcholocationEmitted += HandleEcholocationDetected;
-                EcholocationManager.Instance.EmitSpiderStepPulse(transform.position, false);
+                EcholocationManager.Instance.EmitSpiderStepPulse(transform.position + Vector3.up * 0.08f, false);
             }
         }
 
@@ -128,6 +176,7 @@ namespace EcholocationGame
             {
                 _bodyCollider = gameObject.AddComponent<SphereCollider>();
             }
+            _bodyCollider.center = new Vector3(0f, 0.42f, 0f);
             _bodyCollider.radius = 0.42f;
             _bodyCollider.isTrigger = true;
         }
@@ -160,34 +209,69 @@ namespace EcholocationGame
 
         public void ConfigureForLevel(Vector3 spawnPos, Vector3 initialNormal, Vector3[] patrolPts)
         {
-            _spawnPosition = spawnPos;
-            _spawnNormal = initialNormal.sqrMagnitude > 0.01f ? initialNormal.normalized : Vector3.right;
-            _surfaceNormal = _spawnNormal;
+            Vector3 resolvedSpawn = new Vector3(spawnPos.x, 0.05f, spawnPos.z);
+            if (NavMesh.SamplePosition(spawnPos, out NavMeshHit hit, 6.0f, NavMesh.AllAreas))
+            {
+                resolvedSpawn = hit.position;
+            }
+
+            _spawnPosition = resolvedSpawn;
             wallPatrolPoints = patrolPts;
             _currentPatrolIndex = 0;
             currentState = SpiderState.WallPatrol;
             _searchTimer = 0f;
             _stepAccum = 0f;
-            _fallSpeed = 0f;
-            _isGroundedOnSurface = true;
+            _patrolStuckTimer = 0f;
+            _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
 
-            transform.position = spawnPos;
-            Vector3 initForward = Vector3.ProjectOnPlane(Vector3.forward, _surfaceNormal);
-            if (initForward.sqrMagnitude < 0.01f) initForward = Vector3.ProjectOnPlane(Vector3.up, _surfaceNormal);
-            transform.rotation = Quaternion.LookRotation(initForward.normalized, _surfaceNormal);
+            if (_agent == null) InitializeNavMeshAgent();
+            if (_agent != null)
+            {
+                _agent.enabled = false;
+                transform.position = _spawnPosition;
+                transform.rotation = Quaternion.identity;
+                _agent.enabled = true;
+                if (EnsureAgentOnNavMesh(_spawnPosition))
+                {
+                    _agent.Warp(_spawnPosition);
+                    _agent.ResetPath();
+                }
+            }
+            else
+            {
+                transform.position = _spawnPosition;
+                transform.rotation = Quaternion.identity;
+            }
         }
 
         private void HandleEcholocationDetected(Vector3 echoOrigin, float echoRadius, float indicatorNormalized)
         {
-            targetEchoPosition = echoOrigin;
+            if (NavMesh.SamplePosition(echoOrigin, out NavMeshHit hit, 6.0f, NavMesh.AllAreas))
+            {
+                targetEchoPosition = hit.position;
+            }
+            else
+            {
+                targetEchoPosition = new Vector3(echoOrigin.x, transform.position.y, echoOrigin.z);
+            }
+
             currentState = SpiderState.InvestigatingEcho;
             _searchTimer = Mathf.Lerp(2.8f, 5.5f, indicatorNormalized);
+            _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
         }
 
         private void Update()
         {
             if (!Application.isPlaying) return;
-            if (EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached) return;
+            if (EcholocationExitDoor.Instance != null && EcholocationExitDoor.Instance.isGoalReached)
+            {
+                if (_agent != null && _agent.enabled && _agent.isOnNavMesh && !_agent.isStopped)
+                {
+                    _agent.isStopped = true;
+                    _agent.ResetPath();
+                }
+                return;
+            }
 
             float dt = Time.deltaTime;
             float indicator01 = EcholocationManager.Instance != null ? EcholocationManager.Instance.IndicatorNormalized : 0f;
@@ -197,44 +281,21 @@ namespace EcholocationGame
             {
                 currentState = SpiderState.WallPatrol;
                 _searchTimer = 0f;
+                _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
             }
 
-            Vector3 desiredTarget = transform.position;
-            float moveSpeed = patrolSpeed;
-
-            if (currentState == SpiderState.InvestigatingEcho)
+            float animMoveSpeed = 0f;
+            if (EnsureAgentOnNavMesh(transform.position))
             {
-                desiredTarget = targetEchoPosition;
-                moveSpeed = Mathf.Lerp(investigateSpeed, maxChaseSpeed, indicator01);
-
-                if (Vector3.Distance(transform.position, targetEchoPosition) < 1.35f)
-                {
-                    currentState = SpiderState.Searching;
-                }
+                animMoveSpeed = UpdateNavMeshFloorBehavior(indicator01, dt);
             }
-            else if (currentState == SpiderState.Searching)
+            else
             {
-                _searchTimer -= dt;
-                moveSpeed = 0f;
-                transform.Rotate(_surfaceNormal, Mathf.Sin(Time.time * 4.2f) * 85f * dt, Space.World);
-                if (_searchTimer <= 0f)
-                {
-                    currentState = SpiderState.WallPatrol;
-                }
-            }
-            else if (wallPatrolPoints != null && wallPatrolPoints.Length > 0)
-            {
-                desiredTarget = wallPatrolPoints[_currentPatrolIndex];
-                if (Vector3.Distance(transform.position, desiredTarget) < 1.85f)
-                {
-                    _currentPatrolIndex = (_currentPatrolIndex + 1) % wallPatrolPoints.Length;
-                    desiredTarget = wallPatrolPoints[_currentPatrolIndex];
-                }
+                animMoveSpeed = UpdateFallbackFloorMovement(indicator01, dt);
             }
 
             bool nearPlayer = CheckPlayerCatchAndProximity(out float distToPlayer);
-            MoveOnWallsAndSurfaces(desiredTarget, moveSpeed, dt);
-            UpdateAnimationsAndOutline(moveSpeed, distToPlayer, dt);
+            UpdateAnimationsAndOutline(animMoveSpeed, distToPlayer, dt);
 
             if (nearPlayer)
             {
@@ -242,147 +303,209 @@ namespace EcholocationGame
             }
         }
 
-        private void MoveOnWallsAndSurfaces(Vector3 targetPos, float speed, float dt)
+        private void LateUpdate()
         {
-            if (speed <= 0.05f) return;
+            if (!Application.isPlaying || _pivotTransform == null || _renderers.Count == 0) return;
 
-            Vector3 toTarget = targetPos - transform.position;
-            Vector3 desiredTangent = Vector3.ProjectOnPlane(toTarget, _surfaceNormal);
-
-            // Jika target berada di lantai/dinding lain dan spider masih menempel di dinding tegak, arahkan turun/melintasi dinding
-            if (desiredTangent.sqrMagnitude < 0.02f)
+            float minWorldY = float.MaxValue;
+            bool foundValidBounds = false;
+            for (int i = 0; i < _renderers.Count; i++)
             {
-                desiredTangent = Vector3.ProjectOnPlane(Vector3.down, _surfaceNormal);
-                if (desiredTangent.sqrMagnitude < 0.02f)
+                Renderer r = _renderers[i];
+                if (r == null) continue;
+                Bounds b = r.bounds;
+                if (b.size.sqrMagnitude > 0.0001f)
                 {
-                    desiredTangent = transform.forward;
+                    if (b.min.y < minWorldY) minWorldY = b.min.y;
+                    foundValidBounds = true;
                 }
             }
-            desiredTangent.Normalize();
+            if (!foundValidBounds) return;
 
-            Vector3 beforePos = transform.position;
-            float moveDist = speed * dt;
+            float safeGroundY = transform.position.y + Mathf.Max(0.02f, groundClearance);
+            float clearanceError = safeGroundY - minWorldY;
 
-            // 1. Cek apakah ada dinding di depan (transisi Lantai -> Dinding atau Dinding -> Dinding sudut dalam)
-            if (SphereCastWorld(transform.position, 0.34f, desiredTangent, out RaycastHit frontHit, moveDist + wallProbeDistance * 0.65f))
+            if (!_calibratedFloorHeight)
             {
-                if (Vector3.Angle(_surfaceNormal, frontHit.normal) > 20f)
+                _calibratedFloorHeight = true;
+                _pivotTransform.localPosition += Vector3.up * clearanceError;
+            }
+            else if (clearanceError > 0f)
+            {
+                _pivotTransform.localPosition += Vector3.up * clearanceError;
+            }
+            else if (clearanceError < -0.02f)
+            {
+                float relax = Mathf.Min(-clearanceError - 0.005f, Time.deltaTime * 1.2f);
+                if (relax > 0f)
                 {
-                    _surfaceNormal = Vector3.Slerp(_surfaceNormal, frontHit.normal, Mathf.Clamp01(dt * 14f)).normalized;
-                    transform.position = frontHit.point + frontHit.normal * surfaceOffset;
-                    _isGroundedOnSurface = true;
-                    _fallSpeed = 0f;
+                    _pivotTransform.localPosition -= Vector3.up * relax;
                 }
-                else
+            }
+        }
+
+        private float UpdateNavMeshFloorBehavior(float indicator01, float dt)
+        {
+            if (currentState == SpiderState.InvestigatingEcho)
+            {
+                float chaseSpeed = Mathf.Lerp(investigateSpeed, maxChaseSpeed, indicator01);
+                _agent.isStopped = false;
+                _agent.autoBraking = true;
+                _agent.speed = chaseSpeed;
+
+                if ((targetEchoPosition - _lastNavDestination).sqrMagnitude > 0.04f || (!_agent.hasPath && !_agent.pathPending))
                 {
-                    transform.position += desiredTangent * (Mathf.Max(0f, frontHit.distance - surfaceOffset));
+                    _lastNavDestination = targetEchoPosition;
+                    _agent.SetDestination(targetEchoPosition);
+                }
+
+                float distToEchoXZ = Vector2.Distance(
+                    new Vector2(transform.position.x, transform.position.z),
+                    new Vector2(targetEchoPosition.x, targetEchoPosition.z));
+
+                bool arrived = (!_agent.pathPending && _agent.hasPath &&
+                    (_agent.remainingDistance <= 1.25f || (_agent.pathStatus == NavMeshPathStatus.PathPartial && _agent.remainingDistance <= 0.70f)))
+                    || distToEchoXZ < 1.15f;
+
+                if (arrived)
+                {
+                    currentState = SpiderState.Searching;
+                    _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
+                }
+            }
+            else if (currentState == SpiderState.Searching)
+            {
+                _searchTimer -= dt;
+                if (!_agent.isStopped || _agent.hasPath)
+                {
+                    _agent.isStopped = true;
+                    _agent.ResetPath();
+                }
+                _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
+
+                transform.Rotate(Vector3.up, Mathf.Sin(Time.time * 4.2f) * 85f * dt, Space.World);
+                if (_searchTimer <= 0f)
+                {
+                    currentState = SpiderState.WallPatrol;
                 }
             }
             else
             {
-                transform.position += desiredTangent * moveDist;
-            }
+                _agent.isStopped = false;
+                _agent.autoBraking = false;
+                _agent.speed = patrolSpeed;
 
-            // 2. Tempelkan kaki laba-laba ke permukaan di bawahnya (-_surfaceNormal) agar terus merangkak di dinding
-            Vector3 probeOrigin = transform.position + _surfaceNormal * 0.35f;
-            if (SphereCastWorld(probeOrigin, 0.30f, -_surfaceNormal, out RaycastHit downHit, wallStickDistance))
-            {
-                _surfaceNormal = Vector3.Slerp(_surfaceNormal, downHit.normal, Mathf.Clamp01(dt * 12f)).normalized;
-                transform.position = downHit.point + _surfaceNormal * surfaceOffset;
-                _isGroundedOnSurface = true;
-                _fallSpeed = 0f;
-            }
-            else
-            {
-                // Coba membungkus tepi dinding cembung (convex edge) sebelum jatuh ke lantai
-                Vector3 wrapDir = (-_surfaceNormal - desiredTangent * 0.85f).normalized;
-                if (SphereCastWorld(probeOrigin + desiredTangent * 0.25f, 0.30f, wrapDir, out RaycastHit edgeHit, wallStickDistance * 1.1f))
+                if (wallPatrolPoints != null && wallPatrolPoints.Length > 0)
                 {
-                    _surfaceNormal = Vector3.Slerp(_surfaceNormal, edgeHit.normal, Mathf.Clamp01(dt * 10f)).normalized;
-                    transform.position = edgeHit.point + _surfaceNormal * surfaceOffset;
-                    _isGroundedOnSurface = true;
-                    _fallSpeed = 0f;
-                }
-                else
-                {
-                    // Lepas dari tepi tinggi -> turun halus ke lantai
-                    _isGroundedOnSurface = false;
-                    _surfaceNormal = Vector3.Slerp(_surfaceNormal, Vector3.up, Mathf.Clamp01(dt * 6f)).normalized;
-                    _fallSpeed += fallGravity * dt;
-                    transform.position += Vector3.down * (_fallSpeed * dt);
-                    if (transform.position.y < surfaceOffset)
+                    Vector3 rawPatrol = wallPatrolPoints[_currentPatrolIndex];
+                    Vector3 navPatrol = new Vector3(rawPatrol.x, 0.05f, rawPatrol.z);
+                    if (NavMesh.SamplePosition(navPatrol, out NavMeshHit pHit, 5.0f, NavMesh.AllAreas))
                     {
-                        Vector3 p = transform.position;
-                        p.y = surfaceOffset;
-                        transform.position = p;
-                        _surfaceNormal = Vector3.up;
-                        _fallSpeed = 0f;
-                        _isGroundedOnSurface = true;
+                        navPatrol = pHit.position;
+                    }
+
+                    if ((navPatrol - _lastNavDestination).sqrMagnitude > 0.09f || (!_agent.hasPath && !_agent.pathPending))
+                    {
+                        _lastNavDestination = navPatrol;
+                        _agent.SetDestination(navPatrol);
+                    }
+
+                    if (!_agent.pathPending && _agent.velocity.sqrMagnitude < 0.04f)
+                    {
+                        _patrolStuckTimer += dt;
+                    }
+                    else
+                    {
+                        _patrolStuckTimer = 0f;
+                    }
+
+                    bool reachedWaypoint = (!_agent.pathPending && _agent.hasPath && _agent.remainingDistance <= 1.35f)
+                        || _agent.pathStatus == NavMeshPathStatus.PathInvalid
+                        || _patrolStuckTimer > 1.8f;
+
+                    if (reachedWaypoint)
+                    {
+                        _patrolStuckTimer = 0f;
+                        _currentPatrolIndex = (_currentPatrolIndex + 1) % wallPatrolPoints.Length;
+                        _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
                     }
                 }
             }
 
-            // Hindari keluar jauh dari atas dinding arena
-            if (transform.position.y > 4.0f)
+            float actualSpeed = _agent.velocity.magnitude;
+            float stepDist = actualSpeed * dt;
+            if (stepDist > 0.001f)
             {
-                Vector3 clamped = transform.position;
-                clamped.y = 4.0f;
-                transform.position = clamped;
-            }
-
-            // Orientasikan badan laba-laba rata pada dinding/lantai menghadap arah gerak
-            Vector3 alignedForward = Vector3.ProjectOnPlane(desiredTangent, _surfaceNormal);
-            if (alignedForward.sqrMagnitude < 0.001f)
-            {
-                alignedForward = Vector3.ProjectOnPlane(transform.forward, _surfaceNormal);
-            }
-            if (alignedForward.sqrMagnitude > 0.001f)
-            {
-                Quaternion targetRot = Quaternion.LookRotation(alignedForward.normalized, _surfaceNormal);
-                transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, turnSpeed * dt);
-            }
-
-            // Langkah echo laba-laba saat merangkak
-            float stepMoved = Vector3.Distance(beforePos, transform.position);
-            if (_isGroundedOnSurface && stepMoved > 0.001f)
-            {
-                _stepAccum += stepMoved;
+                _stepAccum += stepDist;
                 float interval = currentState == SpiderState.InvestigatingEcho ? 1.15f : 1.55f;
                 if (_stepAccum >= interval)
                 {
                     _stepAccum -= interval;
                     if (EcholocationManager.Instance != null)
                     {
-                        EcholocationManager.Instance.EmitSpiderStepPulse(transform.position, currentState == SpiderState.InvestigatingEcho);
+                        EcholocationManager.Instance.EmitSpiderStepPulse(transform.position + Vector3.up * 0.08f, currentState == SpiderState.InvestigatingEcho);
                     }
                 }
             }
+
+            return actualSpeed;
         }
 
-        private bool SphereCastWorld(Vector3 origin, float radius, Vector3 dir, out RaycastHit bestHit, float maxDist)
+        private float UpdateFallbackFloorMovement(float indicator01, float dt)
         {
-            bestHit = default;
-            RaycastHit[] hits = Physics.SphereCastAll(origin, radius, dir, maxDist, ~0, QueryTriggerInteraction.Ignore);
-            if (hits == null || hits.Length == 0) return false;
+            Vector3 desiredTarget = transform.position;
+            float moveSpeed = patrolSpeed;
 
-            float minD = float.MaxValue;
-            bool found = false;
-            for (int i = 0; i < hits.Length; i++)
+            if (currentState == SpiderState.InvestigatingEcho)
             {
-                Collider c = hits[i].collider;
-                if (c == null || c == _bodyCollider) continue;
-                if (c.transform.IsChildOf(transform)) continue;
-                if (c.GetComponentInParent<EcholocationPlayerController>() != null) continue;
-                if (c.GetComponentInParent<ThrowableEchoObject>() != null) continue;
-                if (c.GetComponentInParent<EcholocationEnemy>() != null) continue;
-                if (hits[i].distance < minD)
+                desiredTarget = targetEchoPosition;
+                moveSpeed = Mathf.Lerp(investigateSpeed, maxChaseSpeed, indicator01);
+                if (Vector2.Distance(new Vector2(transform.position.x, transform.position.z), new Vector2(targetEchoPosition.x, targetEchoPosition.z)) < 1.25f)
                 {
-                    minD = hits[i].distance;
-                    bestHit = hits[i];
-                    found = true;
+                    currentState = SpiderState.Searching;
                 }
             }
-            return found;
+            else if (currentState == SpiderState.Searching)
+            {
+                _searchTimer -= dt;
+                transform.Rotate(Vector3.up, Mathf.Sin(Time.time * 4.2f) * 85f * dt, Space.World);
+                if (_searchTimer <= 0f) currentState = SpiderState.WallPatrol;
+                return 0f;
+            }
+            else if (wallPatrolPoints != null && wallPatrolPoints.Length > 0)
+            {
+                desiredTarget = wallPatrolPoints[_currentPatrolIndex];
+                if (Vector2.Distance(new Vector2(transform.position.x, transform.position.z), new Vector2(desiredTarget.x, desiredTarget.z)) < 1.5f)
+                {
+                    _currentPatrolIndex = (_currentPatrolIndex + 1) % wallPatrolPoints.Length;
+                    desiredTarget = wallPatrolPoints[_currentPatrolIndex];
+                }
+            }
+
+            Vector3 toTarget = desiredTarget - transform.position;
+            toTarget.y = 0f;
+            if (toTarget.sqrMagnitude > 0.01f && moveSpeed > 0.05f)
+            {
+                Vector3 dir = toTarget.normalized;
+                Quaternion targetRot = Quaternion.LookRotation(dir, Vector3.up);
+                transform.rotation = Quaternion.Slerp(transform.rotation, targetRot, turnSpeed * dt);
+                Vector3 nextPos = transform.position + dir * (moveSpeed * dt);
+                nextPos.y = 0f;
+                transform.position = nextPos;
+
+                _stepAccum += moveSpeed * dt;
+                float interval = currentState == SpiderState.InvestigatingEcho ? 1.15f : 1.55f;
+                if (_stepAccum >= interval)
+                {
+                    _stepAccum -= interval;
+                    if (EcholocationManager.Instance != null)
+                    {
+                        EcholocationManager.Instance.EmitSpiderStepPulse(transform.position + Vector3.up * 0.08f, currentState == SpiderState.InvestigatingEcho);
+                    }
+                }
+                return moveSpeed;
+            }
+            return 0f;
         }
 
         private bool CheckPlayerCatchAndProximity(out float distToPlayer)
@@ -391,8 +514,13 @@ namespace EcholocationGame
             EcholocationPlayerController player = FindFirstObjectByType<EcholocationPlayerController>();
             if (player == null) return false;
 
-            distToPlayer = Vector3.Distance(transform.position, player.transform.position);
-            return distToPlayer < 1.30f;
+            float horizDist = Vector2.Distance(
+                new Vector2(transform.position.x, transform.position.z),
+                new Vector2(player.transform.position.x, player.transform.position.z));
+            float vertDist = Mathf.Abs((transform.position.y + 0.65f) - player.transform.position.y);
+
+            distToPlayer = horizDist;
+            return horizDist < 1.25f && vertDist < 1.75f;
         }
 
         private void HandlePlayerCaught()
@@ -417,8 +545,24 @@ namespace EcholocationGame
                 }
             }
 
-            _surfaceNormal = _spawnNormal;
-            transform.position = _spawnPosition;
+            _lastNavDestination = new Vector3(float.NaN, float.NaN, float.NaN);
+            if (_agent != null && _agent.enabled)
+            {
+                if (_agent.isOnNavMesh)
+                {
+                    _agent.Warp(_spawnPosition);
+                    _agent.ResetPath();
+                }
+                else
+                {
+                    transform.position = _spawnPosition;
+                    EnsureAgentOnNavMesh(_spawnPosition);
+                }
+            }
+            else
+            {
+                transform.position = _spawnPosition;
+            }
             currentState = SpiderState.WallPatrol;
         }
 
@@ -522,6 +666,8 @@ namespace EcholocationGame
             _surfaces.Clear();
             _renderers.Clear();
             _spiderAnimator = null;
+            _pivotTransform = null;
+            _calibratedFloorHeight = false;
 
             GameObject root = new GameObject("SpiderVisual_Root");
             root.transform.SetParent(transform, false);
@@ -542,11 +688,15 @@ namespace EcholocationGame
 
         private void BuildFbxSpiderModel()
         {
+            Quaternion savedRot = transform.rotation;
+            transform.rotation = Quaternion.identity;
+
             GameObject pivotObj = new GameObject("Spider_CenterPivot");
             pivotObj.transform.SetParent(_visualRoot, false);
             pivotObj.transform.localPosition = Vector3.zero;
             pivotObj.transform.localRotation = Quaternion.identity;
             pivotObj.transform.localScale = Vector3.one;
+            _pivotTransform = pivotObj.transform;
 
             GameObject spiderObj = Instantiate(spiderModelPrefab, pivotObj.transform, false);
             spiderObj.name = "Spider_Labalaba_Model";
@@ -569,10 +719,7 @@ namespace EcholocationGame
             }
             _spiderAnimator.applyRootMotion = false;
             _spiderAnimator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-            if (Application.isPlaying)
-            {
-                _spiderAnimator.Update(0f);
-            }
+            _spiderAnimator.Update(0f);
 
             Renderer[] renderers = spiderObj.GetComponentsInChildren<Renderer>(true);
             Bounds combined = new Bounds();
@@ -611,14 +758,72 @@ namespace EcholocationGame
                 else if (bodyRend == null && lower.Contains("spider")) bodyRend = r;
             }
 
+            if (Application.isPlaying)
+            {
+                SetupPlayableGraph(_spiderAnimator);
+            }
+
+            // Sampel pose animasi (Idle/Walk/Run) agar titik terendah kaki saat berjalan juga ikut diukur
+            float lowestWorldY = hasBounds ? combined.min.y : transform.position.y;
+            if (Application.isPlaying && _graphValid && _playableGraph.IsValid())
+            {
+                for (int clipIdx = 0; clipIdx < 3; clipIdx++)
+                {
+                    if (_boundClips[clipIdx] == null || !_clipPlayables[clipIdx].IsValid()) continue;
+
+                    for (int w = 0; w < 4; w++)
+                    {
+                        if (_clipPlayables[w].IsValid())
+                        {
+                            _mixerPlayable.SetInputWeight(w, w == clipIdx ? 1f : 0f);
+                        }
+                    }
+
+                    float len = Mathf.Max(0.05f, _boundClips[clipIdx].length);
+                    for (int s = 0; s < 4; s++)
+                    {
+                        _clipPlayables[clipIdx].SetTime(len * (s * 0.25f));
+                        _playableGraph.Evaluate(0f);
+
+                        foreach (Renderer r in _renderers)
+                        {
+                            if (r == null) continue;
+                            Bounds animB = r.bounds;
+                            if (animB.size.sqrMagnitude > 0.0001f)
+                            {
+                                lowestWorldY = Mathf.Min(lowestWorldY, animB.min.y);
+                                if (!hasBounds)
+                                {
+                                    combined = animB;
+                                    hasBounds = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Kembalikan pose awal graph ke Walk/Idle t = 0
+                int startIdx = _boundClips[1] != null ? 1 : 0;
+                for (int w = 0; w < 4; w++)
+                {
+                    _clipWeights[w] = w == startIdx ? 1f : 0f;
+                    _clipTimers[w] = 0f;
+                    if (_clipPlayables[w].IsValid())
+                    {
+                        _clipPlayables[w].SetTime(0f);
+                        _mixerPlayable.SetInputWeight(w, _clipWeights[w]);
+                    }
+                }
+                _playableGraph.Evaluate(0f);
+            }
+
             if (hasBounds)
             {
-                // Pusat mesh di Blender bisa beroffset jauh -> geser spiderObj agar berada tepat di pivot lokal
+                // Pusat mesh & kaki terendah diukur murni tegak lurus (+Y up)
                 Vector3 localCenter = pivotObj.transform.InverseTransformPoint(combined.center);
-                Vector3 localMin = pivotObj.transform.InverseTransformPoint(combined.min);
-                spiderObj.transform.localPosition = new Vector3(-localCenter.x, -localMin.y - surfaceOffset * 0.7f, -localCenter.z);
+                Vector3 localMin = pivotObj.transform.InverseTransformPoint(new Vector3(combined.center.x, lowestWorldY, combined.center.z));
 
-                // Orientasikan wajah (mata) mengarah ke +Z
+                Quaternion facingRot = Quaternion.identity;
                 if (bodyRend != null && eyeRend != null)
                 {
                     Vector3 eyeDir = pivotObj.transform.InverseTransformPoint(eyeRend.bounds.center) - pivotObj.transform.InverseTransformPoint(bodyRend.bounds.center);
@@ -627,38 +832,37 @@ namespace EcholocationGame
                     {
                         if (Mathf.Abs(eyeDir.z) >= Mathf.Abs(eyeDir.x))
                         {
-                            if (eyeDir.z < 0f) pivotObj.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+                            if (eyeDir.z < 0f) facingRot = Quaternion.Euler(0f, 180f, 0f);
                         }
                         else
                         {
                             float yaw = eyeDir.x > 0f ? -90f : 90f;
-                            pivotObj.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
+                            facingRot = Quaternion.Euler(0f, yaw, 0f);
                         }
                     }
                 }
 
                 float horizSpan = Mathf.Max(combined.size.x, combined.size.z);
-                if (horizSpan > 0.05f)
-                {
-                    float scaleFactor = Mathf.Clamp(desiredSpiderSpan / horizSpan, 0.15f, 4.0f);
-                    pivotObj.transform.localScale = Vector3.one * scaleFactor;
-                }
+                float scaleFactor = horizSpan > 0.05f ? Mathf.Clamp(desiredSpiderSpan / horizSpan, 0.15f, 4.0f) : 1.0f;
+
+                // Letakkan kaki tepat di Y = 0 lokal pivotObj, baru skala & beri jarak aman di atas lantai
+                spiderObj.transform.localPosition = new Vector3(-localCenter.x, -localMin.y, -localCenter.z);
+                pivotObj.transform.localRotation = facingRot;
+                pivotObj.transform.localScale = Vector3.one * scaleFactor;
+                pivotObj.transform.localPosition = new Vector3(0f, Mathf.Max(0.04f, groundClearance), 0f);
             }
 
-            if (Application.isPlaying)
-            {
-                SetupPlayableGraph(_spiderAnimator);
-            }
+            transform.rotation = savedRot;
         }
 
         private void BuildFallbackSpiderPrimitives()
         {
             GameObject abdomen = EcholocationMeshBuilder.CreateSphere("Spider_Abdomen", Vector3.zero, new Vector3(0.65f, 0.50f, 0.85f), _visualRoot, 0f);
-            abdomen.transform.localPosition = new Vector3(0f, 0.18f, -0.35f);
+            abdomen.transform.localPosition = new Vector3(0f, 0.30f, -0.35f);
             RegisterFallbackRenderer(abdomen);
 
             GameObject head = EcholocationMeshBuilder.CreateSphere("Spider_Head", Vector3.zero, new Vector3(0.45f, 0.36f, 0.48f), _visualRoot, 0f);
-            head.transform.localPosition = new Vector3(0f, 0.16f, 0.25f);
+            head.transform.localPosition = new Vector3(0f, 0.26f, 0.25f);
             RegisterFallbackRenderer(head);
         }
 
